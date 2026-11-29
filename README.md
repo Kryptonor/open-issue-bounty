@@ -53,11 +53,20 @@ npm run dev:frontend
 ```powershell
 npm test
 npm run test:backend  # 需要专用本地链和部署配置；测试会推进并回滚本地链时间
+node --test frontend/test/*.test.mjs
 npm run build:frontend
 npm run build:backend
 ```
 
 `frontend/dist` 是前端静态构建产物，后端独立运行。API 默认监听 `127.0.0.1:3001`，事件索引保存在本地 SQLite；钱包直接签署交易，服务端不代签。
+
+后端测试会改变本地链状态并回滚快照，请使用专门的临时检出和独立的 Hardhat 节点，先编译、构建后端并运行本地部署，再执行测试。不要对正在使用的开发链运行这些测试；部署脚本会覆盖本地部署配置。GitHub Actions 在隔离环境中运行这些检查。
+
+审核超时且悬赏尚处于进行中时，需要先由任意账户开启退款，再由每个出资人各自领取。如果悬赏已经处于退款中（例如已开启退款或待接受悬赏被取消），有权出资人可直接通过一笔领取交易收回自己的份额。
+
+## 协作方式
+
+从最新 `dev` 创建独立功能分支，在分支提交并通过 Pull Request 合回 `dev`；稳定版本再合入 `main`。提交前运行相关测试并检查变更，不要提交本地配置、数据库或凭证。Pull Request 应说明改动、验证结果和未覆盖的场景。
 
 ## Sepolia 测试网
 

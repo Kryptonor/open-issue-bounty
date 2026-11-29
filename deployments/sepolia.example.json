@@ -1,0 +1,9 @@
+{
+  "chainId": 11155111,
+  "rpcUrl": "https://ethereum-sepolia-rpc.publicnode.com",
+  "token": "",
+  "weth": "",
+  "escrow": "",
+  "deploymentBlock": null,
+  "apiBaseUrl": ""
+}

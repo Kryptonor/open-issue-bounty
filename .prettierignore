@@ -1,0 +1,13 @@
+# 生成物与工具托管文件，不参与格式化
+node_modules/
+package-lock.json
+artifacts/
+cache/
+coverage/
+frontend/dist/
+backend/dist/
+.tools/
+*.sqlite*
+types/ethers-contracts/
+deployment.local.json
+frontend/public/deployment.json

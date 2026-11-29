@@ -1,0 +1,40 @@
+{
+  "name": "open-issue-bounty",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "compile": "hardhat compile",
+    "test": "hardhat test",
+    "node": "hardhat node",
+    "build:frontend": "node scripts/sync-abi.mjs && vite build --config frontend/vite.config.ts",
+    "build:backend": "tsc -p backend/tsconfig.json",
+    "start:backend": "node backend/dist/index.js",
+    "deploy:local": "node deploy/local.mjs",
+    "dev:frontend": "vite --config frontend/vite.config.ts --host 127.0.0.1",
+    "test:backend": "node --test backend/test/*.test.mjs",
+    "deploy:sepolia": "hardhat run deploy/network.ts --network sepolia",
+    "deploy:network-local-test": "hardhat run deploy/network.ts --network localhost",
+    "preflight:sepolia": "node deploy/preflight.mjs",
+    "mint:sepolia": "hardhat run deploy/mint.ts --network sepolia",
+    "fund:local": "node deploy/fund-local.mjs",
+    "import:sepolia": "node deploy/import-wallet.mjs",
+    "prepare:sepolia-site": "node scripts/prepare-sepolia.mjs"
+  },
+  "dependencies": {
+    "@nomicfoundation/hardhat-toolbox-mocha-ethers": "4.0.0",
+    "@openzeppelin/contracts": "5.6.1",
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.4",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "ethers": "6.17.0",
+    "express": "5.3.0",
+    "hardhat": "3.23.0",
+    "npm": "11.21.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.0"
+  }
+}

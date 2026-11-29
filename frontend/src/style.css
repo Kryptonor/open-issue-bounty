@@ -117,11 +117,20 @@ small,
 }
 .wallet {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
   background: #183e34;
   color: white;
   border: 0;
   border-radius: 5px;
   padding: 11px 18px;
+}
+.wallet-action {
+  color: #d0e4d8;
+  font-size: 0.8rem;
+  border-left: 1px solid #658c7b;
+  padding-left: 12px;
 }
 .shell {
   max-width: 1440px;

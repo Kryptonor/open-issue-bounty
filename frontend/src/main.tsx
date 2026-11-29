@@ -11,6 +11,7 @@ import {
 import escrowArtifact from "./abi/BountyEscrow.json";
 import tokenArtifact from "./abi/TestToken.json";
 import wethArtifact from "./abi/WrappedEther.json";
+import { errorText, observeWallet, selectWalletAccounts, walletChainId } from "./wallet-errors.mjs";
 import "./style.css";
 
 type Config = {
@@ -79,18 +80,6 @@ const date = (s: string | number) =>
   new Date(Number(s) * 1000).toLocaleString("zh-CN", { timeZoneName: "short" });
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-function errorText(e: any) {
-  const raw = e?.shortMessage || e?.reason || e?.message || String(e);
-  if (e?.code === 4001 || e?.code === "ACTION_REJECTED")
-    return "你拒绝了钱包请求，可以重新操作。";
-  if (/insufficient funds/i.test(raw))
-    return "余额不足，请检查测试资产或测试 ETH。";
-  if (/InvalidTime/.test(raw)) return "当前链上时间已不在操作窗口，请刷新。";
-  if (/Unauthorized/.test(raw)) return "当前钱包没有执行此操作的权限。";
-  if (/InvalidState/.test(raw)) return "悬赏状态已变化，请刷新后重试。";
-  return `操作失败：${raw}`;
-}
-
 function validGithub(url: string, kind: "issues" | "pull") {
   try {
     const u = new URL(url);
@@ -140,6 +129,8 @@ function App() {
 
   const selectedRef = useRef("");
   const accountRef = useRef("");
+  const accountRequestRef = useRef(false);
+  const [accountRequestPending, setAccountRequestPending] = useState(false);
   selectedRef.current = view === "detail" ? selected : "";
   accountRef.current = account;
 
@@ -234,24 +225,25 @@ function App() {
   }, [loadList]);
 
   useEffect(() => {
-    if (!window.ethereum) return;
-    const update = () => {
-      void provider()
-        .getNetwork()
-        .then((n) => setChain(Number(n.chainId)))
-        .catch(() => setChain(null));
-      void provider()
-        .listAccounts()
-        .then((a) => setAccount(a[0]?.address || ""))
-        .catch(() => setAccount(""));
+    const wallet = window.ethereum;
+    if (!wallet) return;
+    const updateAccounts = (accounts: unknown) => {
+      const next = Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : "";
+      accountRef.current = next;
+      setAccount(next);
+      setBalances({ eth: "0", token: "0", weth: "0" });
+      setDetail(null);
     };
-    update();
-    window.ethereum.on("accountsChanged", update);
-    window.ethereum.on("chainChanged", update);
-    return () => {
-      window.ethereum?.removeListener("accountsChanged", update);
-      window.ethereum?.removeListener("chainChanged", update);
+    const updateChain = (value: unknown) => {
+      setChain(walletChainId(value));
+      setDetail(null);
     };
+    return observeWallet(wallet, {
+      accounts: updateAccounts,
+      chain: updateChain,
+      disconnect: () => setError("钱包连接已断开，请重新连接。"),
+      error: (error: unknown) => setError(errorText(error)),
+    });
   }, []);
 
   useEffect(() => {
@@ -288,15 +280,25 @@ function App() {
     };
   }, [view, selected, rows, cfg]);
 
-  async function connect() {
+  async function selectAccount() {
+    if (accountRequestRef.current) return;
+    accountRequestRef.current = true;
+    setAccountRequestPending(true);
     try {
       setError("");
-      const p = provider();
-      await p.send("eth_requestAccounts", []);
-      setAccount(await (await p.getSigner()).getAddress());
-      setChain(Number((await p.getNetwork()).chainId));
+      if (!window.ethereum) throw new Error("未发现钱包，请安装并解锁 EVM 浏览器钱包。");
+      const accounts = await selectWalletAccounts(window.ethereum);
+      const next = Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : "";
+      accountRef.current = next;
+      setAccount(next);
+      setBalances({ eth: "0", token: "0", weth: "0" });
+      setDetail(null);
+      setNotice(next ? "已更新网站可使用的钱包账户，请核对右上角地址。" : "钱包未向网站提供账户，请在钱包中连接目标账户。");
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      accountRequestRef.current = false;
+      setAccountRequestPending(false);
     }
   }
 
@@ -499,8 +501,8 @@ function App() {
             测试资产
           </button>
         </nav>
-        <button className="wallet" onClick={account ? undefined : connect}>
-          {account ? short(account) : "连接钱包"}
+        <button className="wallet" onClick={selectAccount} disabled={accountRequestPending} aria-label={accountRequestPending ? "等待钱包确认账户请求" : account ? `当前钱包账户 ${account}，选择账户` : "连接钱包"}>
+          {accountRequestPending ? "等待钱包确认…" : account ? <><span>{short(account)}</span><span className="wallet-action">切换</span></> : "连接钱包"}
         </button>
       </header>
 
@@ -508,14 +510,14 @@ function App() {
         <div className="network">
           <span className={wrong ? "dot bad" : "dot"}></span>
           {cfg ? `测试环境 · 链 ${cfg.chainId}` : "正在读取部署配置"}
-          <span className="network-right">
+          <span className="network-right" title="后端读取链上事件以更新悬赏列表；区块数字不代表钱包状态或交易确认次数。">
             {sync?.ok
               ? sync.lag
-                ? `索引落后 ${sync.lag} 个区块`
-                : `索引已同步至 ${sync.cursor}`
-              : "索引服务暂不可用"}
+                ? `悬赏列表同步中 · 落后 ${sync.lag} 个区块`
+                : `悬赏列表已同步 · 区块 ${sync.cursor}`
+              : "悬赏列表同步暂不可用"}
           </span>
-          {wrong && <button onClick={switchChain}>切换网络</button>}
+          {wrong && <button onClick={switchChain}>切换钱包网络</button>}
         </div>
 
         {error && (

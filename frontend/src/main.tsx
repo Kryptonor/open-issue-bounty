@@ -125,6 +125,8 @@ function App() {
     [review, setReview] = useState(""),
     [pr, setPr] = useState(""),
     [winner, setWinner] = useState(""),
+    [proof, setProof] = useState(""),
+    [fundAmount, setFundAmount] = useState(""),
     [assetAmount, setAssetAmount] = useState("");
 
   const selectedRef = useRef("");
@@ -133,6 +135,23 @@ function App() {
   const [accountRequestPending, setAccountRequestPending] = useState(false);
   selectedRef.current = view === "detail" ? selected : "";
   accountRef.current = account;
+
+  // 只读 RPC 连接按配置复用，卸载时销毁，避免每次轮询新建连接。
+  const rpcRef = useRef<{ url: string; provider: JsonRpcProvider } | null>(null);
+  const rpcProvider = () => {
+    if (!cfg) throw new Error("缺少部署配置");
+    if (!rpcRef.current || rpcRef.current.url !== cfg.rpcUrl) {
+      rpcRef.current?.provider.destroy();
+      rpcRef.current = {
+        url: cfg.rpcUrl,
+        provider: new JsonRpcProvider(cfg.rpcUrl, undefined, {
+          cacheTimeout: -1,
+        }),
+      };
+    }
+    return rpcRef.current.provider;
+  };
+  useEffect(() => () => rpcRef.current?.provider.destroy(), []);
 
   const wrong = cfg && chain !== null && chain !== cfg.chainId;
 
@@ -163,7 +182,7 @@ function App() {
     async (id?: string) => {
       if (!cfg) return;
       try {
-        const rpc = new JsonRpcProvider(cfg.rpcUrl);
+        const rpc = rpcProvider();
         const latest = await rpc.getBlock("latest");
         if (latest) setClock(latest.timestamp);
         if (account) {
@@ -411,7 +430,7 @@ function App() {
   function fund() {
     if (!cfg || !detail) return;
     try {
-      const value = parseEther(amount);
+      const value = parseEther(fundAmount);
       if (value <= 0n) throw new Error("金额必须大于零。");
       void transaction("追加出资", async (signer) => {
         await approveIfNeeded(detail.token, value, signer);
@@ -1052,8 +1071,8 @@ function App() {
                               type="number"
                               min="0"
                               step="any"
-                              value={amount}
-                              onChange={(e) => setAmount(e.target.value)}
+                              value={fundAmount}
+                              onChange={(e) => setFundAmount(e.target.value)}
                             />
                           </label>
                           <button
@@ -1069,11 +1088,19 @@ function App() {
                       {reviewing && isReviewer && (
                         <>
                           <label>
-                            获奖钱包地址
+                            获奖钱包地址（PR 作者）
                             <input
                               value={winner}
                               onChange={(e) => setWinner(e.target.value)}
                               placeholder="须有有效提交"
+                            />
+                          </label>
+                          <label>
+                            合并证据哈希（merge commit 哈希）
+                            <input
+                              value={proof}
+                              onChange={(e) => setProof(e.target.value)}
+                              placeholder="0x…64 位十六进制"
                             />
                           </label>
                           <button
@@ -1084,10 +1111,16 @@ function App() {
                                 setError("获奖钱包地址无效。");
                                 return;
                               }
-                              call("selectWinner", [winner], "选择获奖者");
+                              if (!/^0x[0-9a-fA-F]{64}$/.test(proof)) {
+                                setError(
+                                  "请填写 32 字节的合并证据哈希（0x 加 64 位十六进制）。",
+                                );
+                                return;
+                              }
+                              call("selectWinner", [winner, proof], "确认合并事实");
                             }}
                           >
-                            选择获奖者
+                            确认 PR 已合并
                           </button>
                         </>
                       )}
@@ -1124,7 +1157,9 @@ function App() {
                     </div>
 
                     <p className="hint">
-                      审核人可能偏袒或拖延；平台不验证 GitHub
+                      审核人应核对 PR
+                      已合并并记录合并哈希，而非评价方案优劣；审核人可能偏袒或拖延，平台不验证
+                      GitHub
                       身份，成果归属和退款后的使用需自行判断。密钥丢失可能导致无法领取。
                     </p>
                   </aside>

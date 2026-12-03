@@ -2,6 +2,9 @@ import { expect } from "chai";
 import { network } from "hardhat";
 import { describe, it } from "mocha";
 
+const PROOF = "0x" + "11".repeat(32);
+const ZERO_PROOF = "0x" + "00".repeat(32);
+
 async function setup(adversarial = false) {
   const { ethers, networkHelpers } = await network.create();
   const [owner, reviewer, funder, developer, other] = await ethers.getSigners();
@@ -157,9 +160,14 @@ describe("Bounty escrow", function () {
     expect(await escrow.getContribution(1, funder.address)).eq(50n);
     await networkHelpers.time.setNextBlockTimestamp(submit);
     await expect(
-      escrow.connect(reviewer).selectWinner(1, other.address),
+      escrow.connect(reviewer).selectWinner(1, other.address, PROOF),
     ).to.be.revertedWithCustomError(escrow, "InvalidInput");
-    await escrow.connect(reviewer).selectWinner(1, developer.address);
+    await expect(
+      escrow.connect(reviewer).selectWinner(1, developer.address, PROOF),
+    )
+      .to.emit(escrow, "WinnerSelected")
+      .withArgs(1, developer.address, PROOF);
+    expect((await escrow.getBounty(1)).mergeProof).eq(PROOF);
     await expect(
       escrow.connect(other).claimReward(1),
     ).to.be.revertedWithCustomError(escrow, "Unauthorized");
@@ -250,7 +258,7 @@ describe("Bounty escrow", function () {
     await escrow.connect(developer).submitSolution(1, "pr");
     await networkHelpers.time.setNextBlockTimestamp(submit - 1);
     await expect(
-      escrow.connect(reviewer).selectWinner(1, developer.address),
+      escrow.connect(reviewer).selectWinner(1, developer.address, PROOF),
     ).to.be.revertedWithCustomError(escrow, "InvalidTime");
     await networkHelpers.time.setNextBlockTimestamp(submit);
     await expect(
@@ -260,7 +268,7 @@ describe("Bounty escrow", function () {
       escrow,
       "InvalidTime",
     );
-    await escrow.connect(reviewer).selectWinner(1, developer.address);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
   });
 
   it("rejects review at its deadline and permits refund after it", async function () {
@@ -271,7 +279,7 @@ describe("Bounty escrow", function () {
     await escrow.connect(developer).submitSolution(1, "pr");
     await networkHelpers.time.setNextBlockTimestamp(review);
     await expect(
-      escrow.connect(reviewer).selectWinner(1, developer.address),
+      escrow.connect(reviewer).selectWinner(1, developer.address, PROOF),
     ).to.be.revertedWithCustomError(escrow, "InvalidTime");
     await escrow.startRefund(1);
   });
@@ -388,7 +396,7 @@ describe("Bounty escrow", function () {
     for (const id of [1, 2, 3]) await escrow.connect(reviewer).acceptReview(id);
     await escrow.connect(developer).submitSolution(1, "pr");
     await networkHelpers.time.setNextBlockTimestamp(submit);
-    await escrow.connect(reviewer).selectWinner(1, developer.address);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
     await networkHelpers.time.setNextBlockTimestamp(review);
     await escrow.startRefund(2);
     await escrow.startRefund(3);
@@ -417,7 +425,7 @@ describe("Bounty escrow", function () {
     await escrow.connect(reviewer).acceptReview(1);
     await escrow.connect(developer).submitSolution(1, "pr");
     await networkHelpers.time.setNextBlockTimestamp(submit);
-    await escrow.connect(reviewer).selectWinner(1, developer.address);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
     await token.configure(true, ethersZero(f), "0x");
     await expect(escrow.connect(developer).claimReward(1)).to.be.rejected;
     expect((await escrow.getBounty(1)).status).eq(2n);
@@ -487,10 +495,10 @@ describe("Bounty escrow", function () {
     await escrow.connect(developer).submitSolution(1, "pr");
     await networkHelpers.time.setNextBlockTimestamp(submit);
     await expect(
-      escrow.connect(other).selectWinner(1, developer.address),
+      escrow.connect(other).selectWinner(1, developer.address, PROOF),
     ).to.be.revertedWithCustomError(escrow, "Unauthorized");
     await networkHelpers.time.setNextBlockTimestamp(review - 1);
-    await escrow.connect(reviewer).selectWinner(1, developer.address);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
     expect((await escrow.getBounty(1)).winner).eq(developer.address);
   });
 
@@ -528,6 +536,41 @@ describe("Bounty escrow", function () {
       `    creation gas: typical=${typical!.gasUsed} maximum=${maximum!.gasUsed}`,
     );
     expect(maximum!.gasUsed).greaterThan(typical!.gasUsed);
+  });
+
+  it("rejects self-review at creation and self-selection by the reviewer", async function () {
+    const f = await setup();
+    const { escrow, owner, reviewer, token, submit, networkHelpers } = f;
+    await expect(
+      escrow.createBounty(
+        "x",
+        "",
+        owner.address,
+        await token.getAddress(),
+        submit,
+        f.review,
+        1,
+      ),
+    ).to.be.revertedWithCustomError(escrow, "InvalidInput");
+    await f.create();
+    await escrow.connect(reviewer).acceptReview(1);
+    await escrow.connect(reviewer).submitSolution(1, "self");
+    await networkHelpers.time.setNextBlockTimestamp(submit);
+    await expect(
+      escrow.connect(reviewer).selectWinner(1, reviewer.address, PROOF),
+    ).to.be.revertedWithCustomError(escrow, "InvalidInput");
+  });
+
+  it("requires a non-zero merge proof when confirming the winner", async function () {
+    const f = await setup();
+    const { escrow, reviewer, developer, submit, networkHelpers } = f;
+    await f.create();
+    await escrow.connect(reviewer).acceptReview(1);
+    await escrow.connect(developer).submitSolution(1, "pr");
+    await networkHelpers.time.setNextBlockTimestamp(submit);
+    await expect(
+      escrow.connect(reviewer).selectWinner(1, developer.address, ZERO_PROOF),
+    ).to.be.revertedWithCustomError(escrow, "InvalidInput");
   });
 });
 

@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { ContractFactory, JsonRpcProvider } from "ethers";
 import { Indexer } from "../dist/indexer.js";
 
+const PROOF = "0x" + "11".repeat(32);
+
 test("本地多账户闭环、索引重启、重复同步与链重组", async () => {
   const rpc = JSON.parse(readFileSync("deployment.local.json", "utf8")).rpcUrl;
   const p = new JsonRpcProvider(rpc, undefined, { cacheTimeout: -1 });
@@ -101,11 +103,14 @@ test("本地多账户闭环、索引重启、重复同步与链重组", async ()
     await p.send("evm_setNextBlockTimestamp", [submit]);
     await escrow
       .connect(reviewer)
-      .selectWinner(1, await developer.getAddress());
+      .selectWinner(1, await developer.getAddress(), PROOF);
     await escrow.connect(developer).claimReward(1);
     await idx.sync();
     assert.equal(idx.snapshot()[0].status, "Paid");
     assert.equal(await token.balanceOf(await developer.getAddress()), 150n);
+    const winnerEvents = idx.events().filter((e) => e.name === "WinnerSelected");
+    assert.equal(winnerEvents.length, 1);
+    assert.equal(winnerEvents[0].args.mergeProof, PROOF);
 
     assert.equal(await p.send("evm_revert", [snapshot]), true);
     await p.send("evm_setNextBlockTimestamp", [review]);

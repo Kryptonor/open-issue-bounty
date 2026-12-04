@@ -51,6 +51,8 @@ export function errorText(error) {
   if (/InvalidTime/.test(raw)) return "当前链上时间已不在操作窗口，请刷新。";
   if (/Unauthorized/.test(raw)) return "当前钱包没有执行此操作的权限。";
   if (/InvalidState/.test(raw)) return "悬赏状态已变化，请刷新后重试。";
+  if (/InvalidInput/.test(raw) || error?.data === "0xb4fa3fb3")
+    return "输入或权限不符合合约规则（如审核人不能是发起人或本人）。";
   if (/could not coalesce error|network error|failed to fetch|network request failed/i.test(raw))
     return "钱包或 RPC 请求失败，请检查钱包连接、网络及 RPC 服务后重试。";
   return `操作失败：${raw}`;

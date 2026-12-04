@@ -98,7 +98,8 @@ function validGithub(url: string, kind: "issues" | "pull") {
 function App() {
   const [page, setPage] = useState(1),
     [total, setTotal] = useState(0),
-    [filter, setFilter] = useState("");
+    [scope, setScope] = useState<"active" | "settled" | "all">("active"),
+    [onlyMine, setOnlyMine] = useState(false);
   const [cfg, setCfg] = useState<Config | null>(null),
     [account, setAccount] = useState(""),
     [chain, setChain] = useState<number | null>(null),
@@ -161,12 +162,21 @@ function App() {
     return new BrowserProvider(window.ethereum as any);
   };
 
+  const scopeFilter =
+    scope === "active"
+      ? "Pending,Open,Refunding,Selected"
+      : scope === "settled"
+        ? "Paid,Refunded"
+        : "";
   const loadList = useCallback(async () => {
     try {
+      const params = new URLSearchParams();
+      params.set("limit", "20");
+      params.set("page", String(page));
+      if (scopeFilter) params.set("status", scopeFilter);
+      if (onlyMine && account) params.set("account", account);
       const res = await fetch(
-        `${cfg?.apiBaseUrl || ""}/api/bounties?limit=20&page=${page}${
-          filter ? `&status=${filter}` : ""
-        }`,
+        `${cfg?.apiBaseUrl || ""}/api/bounties?${params.toString()}`,
       );
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "索引服务不可用");
@@ -176,7 +186,7 @@ function App() {
     } catch (e) {
       setSync({ ok: false, error: errorText(e) });
     }
-  }, [cfg, page, filter]);
+  }, [cfg, page, scopeFilter, onlyMine, account]);
 
   const refresh = useCallback(
     async (id?: string) => {
@@ -252,6 +262,19 @@ function App() {
       setAccount(next);
       setBalances({ eth: "0", token: "0", weth: "0" });
       setDetail(null);
+      // 账户切换后清空所有表单输入，避免跨账户残留
+      setIssue("");
+      setCriteria("");
+      setReviewer("");
+      setToken("token");
+      setAmount("");
+      setFundAmount("");
+      setSubmit("");
+      setReview("");
+      setPr("");
+      setWinner("");
+      setProof("");
+      setAssetAmount("");
     };
     const updateChain = (value: unknown) => {
       setChain(walletChainId(value));
@@ -390,6 +413,8 @@ function App() {
         throw new Error("输入文字超过字节限制。");
       if (!isAddress(reviewer) || /^0x0{40}$/i.test(reviewer))
         throw new Error("审核人地址无效。");
+      if (account && same(reviewer, account))
+        throw new Error("审核人不能是发起人本人。");
       const a = parseEther(amount);
       if (a <= 0n) throw new Error("首笔金额必须大于零。");
       const s = Math.floor(new Date(submit).getTime() / 1000),
@@ -479,6 +504,16 @@ function App() {
       detail?.status === 1 &&
       clock >= detail.submitDeadline &&
       clock < detail.reviewDeadline;
+
+  // 提交历史只保留"被覆盖的旧记录"：与当前方案相同的条目已在上方列表展示
+  const shownHistory = history.filter((h: any) => {
+    const current = submissions.find(
+      (s: any) =>
+        String(s.developer).toLowerCase() ===
+        String(h.args.developer).toLowerCase(),
+    );
+    return !current || current.prUrl !== h.args.prUrl;
+  });
 
   const go = (id: string) => {
     selectedRef.current = id;
@@ -588,37 +623,63 @@ function App() {
             <section className="list-section">
               <div className="section-head">
                 <div>
-                  <h2>正在协作的悬赏</h2>
+                  <h2>
+                    {scope === "active"
+                      ? "正在协作的悬赏"
+                      : scope === "settled"
+                        ? "已结算的悬赏"
+                        : "全部悬赏"}
+                  </h2>
                   <p>浏览问题，查看资金与提交情况</p>
                 </div>
                 <div className="list-controls">
-                  <label>
-                    状态筛选
-                    <select
-                      value={filter}
-                      onChange={(e) => {
-                        setFilter(e.target.value);
-                        setPage(1);
-                      }}
-                    >
-                      <option value="">全部状态</option>
-                      {stateNames.map((v) => (
-                        <option value={v} key={v}>
-                          {labels[v]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="tabs" role="tablist">
+                    {(
+                      [
+                        ["active", "进行中"],
+                        ["settled", "已结算"],
+                        ["all", "全部"],
+                      ] as const
+                    ).map(([key, text]) => (
+                      <button
+                        key={key}
+                        className={scope === key ? "active" : ""}
+                        onClick={() => {
+                          setScope(key);
+                          setPage(1);
+                        }}
+                      >
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                  {account && (
+                    <label className="mine">
+                      <input
+                        type="checkbox"
+                        checked={onlyMine}
+                        onChange={(e) => {
+                          setOnlyMine(e.target.checked);
+                          setPage(1);
+                        }}
+                      />
+                      只看与我相关
+                    </label>
+                  )}
                   <span className="count">{total} 项</span>
                 </div>
               </div>
 
               {rows.length === 0 ? (
                 <div className="empty">
-                  <strong>{filter ? "该状态下暂无悬赏" : "还没有悬赏"}</strong>
+                  <strong>
+                    {scope !== "all" || onlyMine
+                      ? "该筛选下暂无悬赏"
+                      : "还没有悬赏"}
+                  </strong>
                   <p>
-                    {filter
-                      ? "可以切换筛选条件查看其他悬赏。"
+                    {scope !== "all" || onlyMine
+                      ? "可以切换页签或关闭筛选查看其他悬赏。"
                       : "部署并启动索引后，可以从第一项公开问题开始。"}
                   </p>
                   <button onClick={() => setView("create")}>
@@ -928,10 +989,10 @@ function App() {
                         <p className="muted">尚无索引到的方案。</p>
                       )}
 
-                      {history.length > 0 && (
+                      {shownHistory.length > 0 && (
                         <details>
-                          <summary>查看提交历史（{history.length}）</summary>
-                          {history.map((h: any) => (
+                          <summary>查看提交历史（{shownHistory.length}）</summary>
+                          {shownHistory.map((h: any) => (
                             <div
                               className="data-row"
                               key={`${h.transactionHash}:${h.logIndex}`}
@@ -986,6 +1047,11 @@ function App() {
                               {same(detail.token, cfg?.token || "")
                                 ? "OBT"
                                 : "OBWETH"}
+                              {c.refunded && c.refunded !== "0" ? (
+                                <small> 已退 {formatEther(c.refunded)}</small>
+                              ) : Number(detail.status) >= 4 ? (
+                                <small> 未退</small>
+                              ) : null}
                             </span>
                           </div>
                         ))
@@ -1109,6 +1175,10 @@ function App() {
                             onClick={() => {
                               if (!isAddress(winner)) {
                                 setError("获奖钱包地址无效。");
+                                return;
+                              }
+                              if (same(winner, account)) {
+                                setError("审核人不能选择自己。");
                                 return;
                               }
                               if (!/^0x[0-9a-fA-F]{64}$/.test(proof)) {

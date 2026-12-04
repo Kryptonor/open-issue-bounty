@@ -690,7 +690,7 @@ footer {
 
 .list-controls {
   display: flex;
-  align-items: end;
+  align-items: center;
   gap: 18px;
 }
 .list-controls label {
@@ -699,6 +699,26 @@ footer {
 }
 .list-controls select {
   padding: 6px 8px;
+  font-size: 12px;
+}
+.tabs {
+  display: flex;
+  gap: 4px;
+}
+.tabs button {
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.tabs button.active {
+  background: #225d4e;
+  color: #fff;
+}
+.list-controls label.mine {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
 }
 

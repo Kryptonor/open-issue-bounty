@@ -18,4 +18,4 @@
 
 ## API 与索引
 
-`GET /api/bounties`（链、状态、分页）、`GET /api/bounties/:id`、`/contributions`、`/submissions`（均指定网络及合约）、`GET /api/health`。事件以链 ID、合约地址、交易哈希和日志序号标识；持久化区块哈希和游标，重组时回滚并重建派生记录。金额用十进制字符串保存；API 不保管私钥或代签，链上状态为资金事实来源。已实现按部署配置区分的本地索引、游标、区块哈希和重组回滚。列表支持 `page`、`limit`（最大 100）、`status`、`chainId` 和 `contract`；详情及子资源可校验 `chainId` 和 `contract`。`/contributions` 返回累计出资与已退金额，`/submissions` 返回当前方案及提交历史；`/health` 返回游标、链头、延迟和错误。RPC 或索引失败时返回 503；确认数通过 `INDEX_CONFIRMATIONS` 配置，本地默认为 0。API 状态为索引快照，交易操作须以链上为准。
+`GET /api/bounties`（链、状态、分页）、`GET /api/bounties/:id`、`/contributions`、`/submissions`（均指定网络及合约）、`GET /api/health`。事件以链 ID、合约地址、交易哈希和日志序号标识；持久化区块哈希和游标，重组时回滚并重建派生记录。金额用十进制字符串保存；API 不保管私钥或代签，链上状态为资金事实来源。已实现按部署配置区分的本地索引、游标、区块哈希和重组回滚。列表支持 `page`、`limit`（最大 100）、`status`（单个状态或逗号分隔的多个状态）、`account`（可选 40 位十六进制地址，仅返回该账户为发起人/审核人/获奖者/出资人之一的悬赏）、`chainId` 和 `contract`；详情及子资源可校验 `chainId` 和 `contract`。`/contributions` 返回累计出资与已退金额，`/submissions` 返回当前方案及提交历史；`/health` 返回游标、链头、延迟和错误。RPC 或索引失败时返回 503；确认数通过 `INDEX_CONFIRMATIONS` 配置，本地默认为 0。API 状态为索引快照，交易操作须以链上为准。

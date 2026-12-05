@@ -154,7 +154,8 @@ app.get("/api/bounties", (req, res) => {
         b.creator.toLowerCase() === accountFilter ||
         b.reviewer.toLowerCase() === accountFilter ||
         (b.winner && b.winner.toLowerCase() === accountFilter) ||
-        Object.keys(b.contributions).includes(accountFilter);
+        Object.keys(b.contributions).includes(accountFilter) ||
+        Object.keys(b.submissions).includes(accountFilter);
       if (!involved) return false;
     }
     return true;

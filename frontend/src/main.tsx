@@ -834,8 +834,23 @@ function App() {
               </label>
 
               <p className="hint wide">
-                时间按本地时区输入，实际判断以链上区块时间为准。创建前可能需要一笔代币授权交易。
+                时间按本地时区输入，实际判断以链上区块时间为准（当前链上时间：
+                {clock ? date(clock) : "读取中"}）。创建前可能需要一笔代币授权交易。
               </p>
+
+              {wrong && (
+                <p className="hint wide alert" role="alert">
+                  钱包网络与平台不符（平台链 ID {cfg?.chainId}
+                  ），请先在钱包中切换网络。{" "}
+                  <button
+                    className="link-button"
+                    type="button"
+                    onClick={switchChain}
+                  >
+                    切换钱包网络
+                  </button>
+                </p>
+              )}
 
               <button
                 className="primary"

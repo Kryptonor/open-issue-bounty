@@ -424,6 +424,19 @@ textarea::placeholder {
   color: #63796c;
   line-height: 1.8;
 }
+.hint.alert {
+  color: #873c27;
+}
+.link-button {
+  border: 0;
+  background: none;
+  padding: 0;
+  margin: 0;
+  text-decoration: underline;
+  color: inherit;
+  font-size: inherit;
+  cursor: pointer;
+}
 .balance-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

@@ -11,6 +11,7 @@ import {
 import escrowArtifact from "./abi/BountyEscrow.json";
 import tokenArtifact from "./abi/TestToken.json";
 import wethArtifact from "./abi/WrappedEther.json";
+import { errorText, observeWallet, selectWalletAccounts, walletChainId } from "./wallet-errors.mjs";
 import "./style.css";
 
 type Config = {
@@ -79,18 +80,6 @@ const date = (s: string | number) =>
   new Date(Number(s) * 1000).toLocaleString("zh-CN", { timeZoneName: "short" });
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
-function errorText(e: any) {
-  const raw = e?.shortMessage || e?.reason || e?.message || String(e);
-  if (e?.code === 4001 || e?.code === "ACTION_REJECTED")
-    return "你拒绝了钱包请求，可以重新操作。";
-  if (/insufficient funds/i.test(raw))
-    return "余额不足，请检查测试资产或测试 ETH。";
-  if (/InvalidTime/.test(raw)) return "当前链上时间已不在操作窗口，请刷新。";
-  if (/Unauthorized/.test(raw)) return "当前钱包没有执行此操作的权限。";
-  if (/InvalidState/.test(raw)) return "悬赏状态已变化，请刷新后重试。";
-  return `操作失败：${raw}`;
-}
-
 function validGithub(url: string, kind: "issues" | "pull") {
   try {
     const u = new URL(url);
@@ -109,7 +98,8 @@ function validGithub(url: string, kind: "issues" | "pull") {
 function App() {
   const [page, setPage] = useState(1),
     [total, setTotal] = useState(0),
-    [filter, setFilter] = useState("");
+    [scope, setScope] = useState<"active" | "settled" | "all">("active"),
+    [onlyMine, setOnlyMine] = useState(false);
   const [cfg, setCfg] = useState<Config | null>(null),
     [account, setAccount] = useState(""),
     [chain, setChain] = useState<number | null>(null),
@@ -136,12 +126,33 @@ function App() {
     [review, setReview] = useState(""),
     [pr, setPr] = useState(""),
     [winner, setWinner] = useState(""),
+    [proof, setProof] = useState(""),
+    [fundAmount, setFundAmount] = useState(""),
     [assetAmount, setAssetAmount] = useState("");
 
   const selectedRef = useRef("");
   const accountRef = useRef("");
+  const accountRequestRef = useRef(false);
+  const [accountRequestPending, setAccountRequestPending] = useState(false);
   selectedRef.current = view === "detail" ? selected : "";
   accountRef.current = account;
+
+  // 只读 RPC 连接按配置复用，卸载时销毁，避免每次轮询新建连接。
+  const rpcRef = useRef<{ url: string; provider: JsonRpcProvider } | null>(null);
+  const rpcProvider = () => {
+    if (!cfg) throw new Error("缺少部署配置");
+    if (!rpcRef.current || rpcRef.current.url !== cfg.rpcUrl) {
+      rpcRef.current?.provider.destroy();
+      rpcRef.current = {
+        url: cfg.rpcUrl,
+        provider: new JsonRpcProvider(cfg.rpcUrl, undefined, {
+          cacheTimeout: -1,
+        }),
+      };
+    }
+    return rpcRef.current.provider;
+  };
+  useEffect(() => () => rpcRef.current?.provider.destroy(), []);
 
   const wrong = cfg && chain !== null && chain !== cfg.chainId;
 
@@ -151,12 +162,21 @@ function App() {
     return new BrowserProvider(window.ethereum as any);
   };
 
+  const scopeFilter =
+    scope === "active"
+      ? "Pending,Open,Refunding,Selected"
+      : scope === "settled"
+        ? "Paid,Refunded"
+        : "";
   const loadList = useCallback(async () => {
     try {
+      const params = new URLSearchParams();
+      params.set("limit", "20");
+      params.set("page", String(page));
+      if (scopeFilter) params.set("status", scopeFilter);
+      if (onlyMine && account) params.set("account", account);
       const res = await fetch(
-        `${cfg?.apiBaseUrl || ""}/api/bounties?limit=20&page=${page}${
-          filter ? `&status=${filter}` : ""
-        }`,
+        `${cfg?.apiBaseUrl || ""}/api/bounties?${params.toString()}`,
       );
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "索引服务不可用");
@@ -166,13 +186,13 @@ function App() {
     } catch (e) {
       setSync({ ok: false, error: errorText(e) });
     }
-  }, [cfg, page, filter]);
+  }, [cfg, page, scopeFilter, onlyMine, account]);
 
   const refresh = useCallback(
     async (id?: string) => {
       if (!cfg) return;
       try {
-        const rpc = new JsonRpcProvider(cfg.rpcUrl);
+        const rpc = rpcProvider();
         const latest = await rpc.getBlock("latest");
         if (latest) setClock(latest.timestamp);
         if (account) {
@@ -234,24 +254,38 @@ function App() {
   }, [loadList]);
 
   useEffect(() => {
-    if (!window.ethereum) return;
-    const update = () => {
-      void provider()
-        .getNetwork()
-        .then((n) => setChain(Number(n.chainId)))
-        .catch(() => setChain(null));
-      void provider()
-        .listAccounts()
-        .then((a) => setAccount(a[0]?.address || ""))
-        .catch(() => setAccount(""));
+    const wallet = window.ethereum;
+    if (!wallet) return;
+    const updateAccounts = (accounts: unknown) => {
+      const next = Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : "";
+      accountRef.current = next;
+      setAccount(next);
+      setBalances({ eth: "0", token: "0", weth: "0" });
+      setDetail(null);
+      // 账户切换后清空所有表单输入，避免跨账户残留
+      setIssue("");
+      setCriteria("");
+      setReviewer("");
+      setToken("token");
+      setAmount("");
+      setFundAmount("");
+      setSubmit("");
+      setReview("");
+      setPr("");
+      setWinner("");
+      setProof("");
+      setAssetAmount("");
     };
-    update();
-    window.ethereum.on("accountsChanged", update);
-    window.ethereum.on("chainChanged", update);
-    return () => {
-      window.ethereum?.removeListener("accountsChanged", update);
-      window.ethereum?.removeListener("chainChanged", update);
+    const updateChain = (value: unknown) => {
+      setChain(walletChainId(value));
+      setDetail(null);
     };
+    return observeWallet(wallet, {
+      accounts: updateAccounts,
+      chain: updateChain,
+      disconnect: () => setError("钱包连接已断开，请重新连接。"),
+      error: (error: unknown) => setError(errorText(error)),
+    });
   }, []);
 
   useEffect(() => {
@@ -288,15 +322,25 @@ function App() {
     };
   }, [view, selected, rows, cfg]);
 
-  async function connect() {
+  async function selectAccount() {
+    if (accountRequestRef.current) return;
+    accountRequestRef.current = true;
+    setAccountRequestPending(true);
     try {
       setError("");
-      const p = provider();
-      await p.send("eth_requestAccounts", []);
-      setAccount(await (await p.getSigner()).getAddress());
-      setChain(Number((await p.getNetwork()).chainId));
+      if (!window.ethereum) throw new Error("未发现钱包，请安装并解锁 EVM 浏览器钱包。");
+      const accounts = await selectWalletAccounts(window.ethereum);
+      const next = Array.isArray(accounts) && typeof accounts[0] === "string" ? accounts[0] : "";
+      accountRef.current = next;
+      setAccount(next);
+      setBalances({ eth: "0", token: "0", weth: "0" });
+      setDetail(null);
+      setNotice(next ? "已更新网站可使用的钱包账户，请核对右上角地址。" : "钱包未向网站提供账户，请在钱包中连接目标账户。");
     } catch (e) {
       setError(errorText(e));
+    } finally {
+      accountRequestRef.current = false;
+      setAccountRequestPending(false);
     }
   }
 
@@ -369,6 +413,8 @@ function App() {
         throw new Error("输入文字超过字节限制。");
       if (!isAddress(reviewer) || /^0x0{40}$/i.test(reviewer))
         throw new Error("审核人地址无效。");
+      if (account && same(reviewer, account))
+        throw new Error("审核人不能是发起人本人。");
       const a = parseEther(amount);
       if (a <= 0n) throw new Error("首笔金额必须大于零。");
       const s = Math.floor(new Date(submit).getTime() / 1000),
@@ -409,7 +455,7 @@ function App() {
   function fund() {
     if (!cfg || !detail) return;
     try {
-      const value = parseEther(amount);
+      const value = parseEther(fundAmount);
       if (value <= 0n) throw new Error("金额必须大于零。");
       void transaction("追加出资", async (signer) => {
         await approveIfNeeded(detail.token, value, signer);
@@ -459,6 +505,16 @@ function App() {
       clock >= detail.submitDeadline &&
       clock < detail.reviewDeadline;
 
+  // 提交历史只保留"被覆盖的旧记录"：与当前方案相同的条目已在上方列表展示
+  const shownHistory = history.filter((h: any) => {
+    const current = submissions.find(
+      (s: any) =>
+        String(s.developer).toLowerCase() ===
+        String(h.args.developer).toLowerCase(),
+    );
+    return !current || current.prUrl !== h.args.prUrl;
+  });
+
   const go = (id: string) => {
     selectedRef.current = id;
     setSelected(id);
@@ -499,8 +555,8 @@ function App() {
             测试资产
           </button>
         </nav>
-        <button className="wallet" onClick={account ? undefined : connect}>
-          {account ? short(account) : "连接钱包"}
+        <button className="wallet" onClick={selectAccount} disabled={accountRequestPending} aria-label={accountRequestPending ? "等待钱包确认账户请求" : account ? `当前钱包账户 ${account}，选择账户` : "连接钱包"}>
+          {accountRequestPending ? "等待钱包确认…" : account ? <><span>{short(account)}</span><span className="wallet-action">切换</span></> : "连接钱包"}
         </button>
       </header>
 
@@ -508,14 +564,14 @@ function App() {
         <div className="network">
           <span className={wrong ? "dot bad" : "dot"}></span>
           {cfg ? `测试环境 · 链 ${cfg.chainId}` : "正在读取部署配置"}
-          <span className="network-right">
+          <span className="network-right" title="后端读取链上事件以更新悬赏列表；区块数字不代表钱包状态或交易确认次数。">
             {sync?.ok
               ? sync.lag
-                ? `索引落后 ${sync.lag} 个区块`
-                : `索引已同步至 ${sync.cursor}`
-              : "索引服务暂不可用"}
+                ? `悬赏列表同步中 · 落后 ${sync.lag} 个区块`
+                : `悬赏列表已同步 · 区块 ${sync.cursor}`
+              : "悬赏列表同步暂不可用"}
           </span>
-          {wrong && <button onClick={switchChain}>切换网络</button>}
+          {wrong && <button onClick={switchChain}>切换钱包网络</button>}
         </div>
 
         {error && (
@@ -567,37 +623,63 @@ function App() {
             <section className="list-section">
               <div className="section-head">
                 <div>
-                  <h2>正在协作的悬赏</h2>
+                  <h2>
+                    {scope === "active"
+                      ? "正在协作的悬赏"
+                      : scope === "settled"
+                        ? "已结算的悬赏"
+                        : "全部悬赏"}
+                  </h2>
                   <p>浏览问题，查看资金与提交情况</p>
                 </div>
                 <div className="list-controls">
-                  <label>
-                    状态筛选
-                    <select
-                      value={filter}
-                      onChange={(e) => {
-                        setFilter(e.target.value);
-                        setPage(1);
-                      }}
-                    >
-                      <option value="">全部状态</option>
-                      {stateNames.map((v) => (
-                        <option value={v} key={v}>
-                          {labels[v]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <div className="tabs" role="tablist">
+                    {(
+                      [
+                        ["active", "进行中"],
+                        ["settled", "已结算"],
+                        ["all", "全部"],
+                      ] as const
+                    ).map(([key, text]) => (
+                      <button
+                        key={key}
+                        className={scope === key ? "active" : ""}
+                        onClick={() => {
+                          setScope(key);
+                          setPage(1);
+                        }}
+                      >
+                        {text}
+                      </button>
+                    ))}
+                  </div>
+                  {account && (
+                    <label className="mine">
+                      <input
+                        type="checkbox"
+                        checked={onlyMine}
+                        onChange={(e) => {
+                          setOnlyMine(e.target.checked);
+                          setPage(1);
+                        }}
+                      />
+                      只看与我相关
+                    </label>
+                  )}
                   <span className="count">{total} 项</span>
                 </div>
               </div>
 
               {rows.length === 0 ? (
                 <div className="empty">
-                  <strong>{filter ? "该状态下暂无悬赏" : "还没有悬赏"}</strong>
+                  <strong>
+                    {scope !== "all" || onlyMine
+                      ? "该筛选下暂无悬赏"
+                      : "还没有悬赏"}
+                  </strong>
                   <p>
-                    {filter
-                      ? "可以切换筛选条件查看其他悬赏。"
+                    {scope !== "all" || onlyMine
+                      ? "可以切换页签或关闭筛选查看其他悬赏。"
                       : "部署并启动索引后，可以从第一项公开问题开始。"}
                   </p>
                   <button onClick={() => setView("create")}>
@@ -752,8 +834,23 @@ function App() {
               </label>
 
               <p className="hint wide">
-                时间按本地时区输入，实际判断以链上区块时间为准。创建前可能需要一笔代币授权交易。
+                时间按本地时区输入，实际判断以链上区块时间为准（当前链上时间：
+                {clock ? date(clock) : "读取中"}）。创建前可能需要一笔代币授权交易。
               </p>
+
+              {wrong && (
+                <p className="hint wide alert" role="alert">
+                  钱包网络与平台不符（平台链 ID {cfg?.chainId}
+                  ），请先在钱包中切换网络。{" "}
+                  <button
+                    className="link-button"
+                    type="button"
+                    onClick={switchChain}
+                  >
+                    切换钱包网络
+                  </button>
+                </p>
+              )}
 
               <button
                 className="primary"
@@ -907,10 +1004,10 @@ function App() {
                         <p className="muted">尚无索引到的方案。</p>
                       )}
 
-                      {history.length > 0 && (
+                      {shownHistory.length > 0 && (
                         <details>
-                          <summary>查看提交历史（{history.length}）</summary>
-                          {history.map((h: any) => (
+                          <summary>查看提交历史（{shownHistory.length}）</summary>
+                          {shownHistory.map((h: any) => (
                             <div
                               className="data-row"
                               key={`${h.transactionHash}:${h.logIndex}`}
@@ -965,6 +1062,11 @@ function App() {
                               {same(detail.token, cfg?.token || "")
                                 ? "OBT"
                                 : "OBWETH"}
+                              {c.refunded && c.refunded !== "0" ? (
+                                <small> 已退 {formatEther(c.refunded)}</small>
+                              ) : Number(detail.status) >= 4 ? (
+                                <small> 未退</small>
+                              ) : null}
                             </span>
                           </div>
                         ))
@@ -1050,8 +1152,8 @@ function App() {
                               type="number"
                               min="0"
                               step="any"
-                              value={amount}
-                              onChange={(e) => setAmount(e.target.value)}
+                              value={fundAmount}
+                              onChange={(e) => setFundAmount(e.target.value)}
                             />
                           </label>
                           <button
@@ -1067,11 +1169,19 @@ function App() {
                       {reviewing && isReviewer && (
                         <>
                           <label>
-                            获奖钱包地址
+                            获奖钱包地址（PR 作者）
                             <input
                               value={winner}
                               onChange={(e) => setWinner(e.target.value)}
                               placeholder="须有有效提交"
+                            />
+                          </label>
+                          <label>
+                            合并证据哈希（merge commit 哈希）
+                            <input
+                              value={proof}
+                              onChange={(e) => setProof(e.target.value)}
+                              placeholder="0x…64 位十六进制"
                             />
                           </label>
                           <button
@@ -1082,10 +1192,20 @@ function App() {
                                 setError("获奖钱包地址无效。");
                                 return;
                               }
-                              call("selectWinner", [winner], "选择获奖者");
+                              if (same(winner, account)) {
+                                setError("审核人不能选择自己。");
+                                return;
+                              }
+                              if (!/^0x[0-9a-fA-F]{64}$/.test(proof)) {
+                                setError(
+                                  "请填写 32 字节的合并证据哈希（0x 加 64 位十六进制）。",
+                                );
+                                return;
+                              }
+                              call("selectWinner", [winner, proof], "确认合并事实");
                             }}
                           >
-                            选择获奖者
+                            确认 PR 已合并
                           </button>
                         </>
                       )}
@@ -1122,7 +1242,9 @@ function App() {
                     </div>
 
                     <p className="hint">
-                      审核人可能偏袒或拖延；平台不验证 GitHub
+                      审核人应核对 PR
+                      已合并并记录合并哈希，而非评价方案优劣；审核人可能偏袒或拖延，平台不验证
+                      GitHub
                       身份，成果归属和退款后的使用需自行判断。密钥丢失可能导致无法领取。
                     </p>
                   </aside>

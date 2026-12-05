@@ -67,6 +67,20 @@ test("API 参数、空结果、健康和 RPC 故障", async () => {
         (await fetch(online.base + "/api/bounties" + suffix)).status,
         400,
       );
+    for (const suffix of [
+      "?status=Paid,Refunded",
+      "?account=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
+      "?account=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266&status=Paid",
+    ])
+      assert.equal(
+        (await fetch(online.base + "/api/bounties" + suffix)).status,
+        200,
+      );
+    for (const suffix of ["?status=Paid,wat", "?account=0x123", "?account=zzz"])
+      assert.equal(
+        (await fetch(online.base + "/api/bounties" + suffix)).status,
+        400,
+      );
 
     const rpcHeaders = {
       "Content-Type": "application/json",

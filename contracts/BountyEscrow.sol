@@ -28,6 +28,7 @@ contract BountyEscrow is ReentrancyGuard {
         uint256 poolTotal;
         uint256 refundableRemaining;
         address winner;
+        bytes32 mergeProof;
         string issueUrl;
         string acceptanceCriteria;
     }
@@ -73,7 +74,11 @@ contract BountyEscrow is ReentrancyGuard {
         address indexed developer,
         string prUrl
     );
-    event WinnerSelected(uint256 indexed id, address indexed winner);
+    event WinnerSelected(
+        uint256 indexed id,
+        address indexed winner,
+        bytes32 mergeProof
+    );
     event RewardClaimed(
         uint256 indexed id,
         address indexed winner,
@@ -115,6 +120,7 @@ contract BountyEscrow is ReentrancyGuard {
             bytes(issueUrl).length > 512 ||
             bytes(acceptanceCriteria).length > 1024
         ) revert InvalidInput();
+        if (reviewer == msg.sender) revert InvalidInput();
         if (
             block.timestamp >= submitDeadline ||
             submitDeadline >= reviewDeadline
@@ -174,7 +180,11 @@ contract BountyEscrow is ReentrancyGuard {
         emit SolutionSubmitted(id, msg.sender, prUrl);
     }
 
-    function selectWinner(uint256 id, address developer) external {
+    function selectWinner(
+        uint256 id,
+        address developer,
+        bytes32 mergeProof
+    ) external {
         Bounty storage b = _bounty(id);
         if (b.status != Status.Open) revert InvalidState();
         if (msg.sender != b.reviewer) revert Unauthorized();
@@ -183,9 +193,12 @@ contract BountyEscrow is ReentrancyGuard {
             block.timestamp >= b.reviewDeadline
         ) revert InvalidTime();
         if (!submissions[id][developer].exists) revert InvalidInput();
+        if (developer == b.reviewer) revert InvalidInput();
+        if (mergeProof == bytes32(0)) revert InvalidInput();
         b.winner = developer;
+        b.mergeProof = mergeProof;
         b.status = Status.Selected;
-        emit WinnerSelected(id, developer);
+        emit WinnerSelected(id, developer, mergeProof);
     }
 
     function claimReward(uint256 id) external nonReentrant {

@@ -124,16 +124,42 @@ app.get("/api/bounties", (req, res) => {
   const p = page(req.query.page, 1, 1000000),
     limit = page(req.query.limit, 20, 100);
   const status = req.query.status;
+  const wanted =
+    status === undefined
+      ? null
+      : typeof status === "string"
+        ? status.split(",")
+        : [];
   if (
     !p ||
     !limit ||
-    (status !== undefined &&
-      (typeof status !== "string" || !statuses.has(status)))
+    (wanted !== null && wanted.some((s) => !statuses.has(s)))
   ) {
     res.status(400).json({ error: "分页或状态参数无效" });
     return;
   }
-  const rows = indexer.snapshot().filter((b) => !status || b.status === status);
+  const account = req.query.account;
+  let accountFilter: string | null = null;
+  if (account !== undefined) {
+    if (typeof account !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(account)) {
+      res.status(400).json({ error: "账户地址无效" });
+      return;
+    }
+    accountFilter = account.toLowerCase();
+  }
+  const rows = indexer.snapshot().filter((b) => {
+    if (wanted !== null && !wanted.includes(b.status)) return false;
+    if (accountFilter !== null) {
+      const involved =
+        b.creator.toLowerCase() === accountFilter ||
+        b.reviewer.toLowerCase() === accountFilter ||
+        (b.winner && b.winner.toLowerCase() === accountFilter) ||
+        Object.keys(b.contributions).includes(accountFilter) ||
+        Object.keys(b.submissions).includes(accountFilter);
+      if (!involved) return false;
+    }
+    return true;
+  });
   res.json({
     items: rows
       .slice((p - 1) * limit, p * limit)

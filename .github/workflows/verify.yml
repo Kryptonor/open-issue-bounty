@@ -1,0 +1,45 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.13.1
+          cache: npm
+      - run: npm ci
+      - run: npm run compile
+      - run: npm test
+      - run: node --test frontend/test/*.test.mjs
+      - run: npm run build:frontend
+      - run: npm run build:backend
+      - name: Check generated ABI files
+        run: git diff --exit-code -- frontend/src/abi
+      - name: Test backend on an isolated local chain
+        shell: bash
+        run: |
+          set -euo pipefail
+          node node_modules/hardhat/dist/src/cli.js node > "$RUNNER_TEMP/hardhat.log" 2>&1 &
+          node_pid=$!
+          trap 'kill "$node_pid" 2>/dev/null || true; wait "$node_pid" 2>/dev/null || true' EXIT
+          ready=false
+          for attempt in {1..60}; do
+            if curl -fsS -X POST -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' http://127.0.0.1:8545 | grep -q '0x7a69'; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then cat "$RUNNER_TEMP/hardhat.log"; exit 1; fi
+          npm run deploy:local
+          npm run test:backend

@@ -2,6 +2,9 @@
   "name": "open-issue-bounty",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
     "compile": "hardhat compile",
     "test": "hardhat test",
@@ -18,6 +21,7 @@
     "mint:sepolia": "hardhat run deploy/mint.ts --network sepolia",
     "fund:local": "node deploy/fund-local.mjs",
     "import:sepolia": "node deploy/import-wallet.mjs",
+    "verify:sepolia": "hardhat verify --config hardhat.verify.config.ts --network sepolia",
     "prepare:sepolia-site": "node scripts/prepare-sepolia.mjs"
   },
   "dependencies": {

@@ -76,6 +76,9 @@ function phase(status: string, submit: number, review: number, now: number) {
 }
 
 const short = (s: string) => (s ? `${s.slice(0, 6)}…${s.slice(-4)}` : "—");
+// 云端部署使用同域相对路径（如 /api/rpc）；ethers 需要完整地址，按当前站点源解析。
+const resolveHttpUrl = (value: string) =>
+  /^https?:\/\//i.test(value) ? value : window.location.origin + value;
 const date = (s: string | number) =>
   new Date(Number(s) * 1000).toLocaleString("zh-CN", { timeZoneName: "short" });
 const bytes = (s: string) => new TextEncoder().encode(s).length;
@@ -145,7 +148,7 @@ function App() {
       rpcRef.current?.provider.destroy();
       rpcRef.current = {
         url: cfg.rpcUrl,
-        provider: new JsonRpcProvider(cfg.rpcUrl, undefined, {
+        provider: new JsonRpcProvider(resolveHttpUrl(cfg.rpcUrl), undefined, {
           cacheTimeout: -1,
         }),
       };

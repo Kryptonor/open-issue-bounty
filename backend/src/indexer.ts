@@ -141,11 +141,34 @@ export class Indexer {
           fromBlock: start,
           toBlock: end,
         });
-        const blocks = [];
-        for (let n = start; n <= end; n++) {
-          const b = await this.provider.getBlock(n);
-          if (!b || !b.hash) throw new Error(`无法读取区块 ${n}`);
-          blocks.push(b);
+        // 批量读取区块（50 个/请求），避免首次大跨度同步时逐块串行请求过慢。
+        const blocks: any[] = [];
+        for (let from = start; from <= end; from += 50) {
+          const to = Math.min(from + 49, end);
+          const reqs = [];
+          for (let n = from; n <= to; n++)
+            reqs.push({
+              jsonrpc: "2.0",
+              method: "eth_getBlockByNumber",
+              params: ["0x" + n.toString(16), false],
+              id: n,
+            });
+          const resp = (await (
+            await fetch(this.config.rpcUrl, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(reqs),
+            })
+          ).json()) as any[];
+          for (const item of resp) {
+            if (!item.result || !item.result.hash)
+              throw new Error(`无法读取区块 ${item.id}`);
+            blocks.push({
+              hash: item.result.hash,
+              parentHash: item.result.parentHash,
+              number: parseInt(item.result.number, 16),
+            });
+          }
         }
         for (let i = 1; i < blocks.length; i++)
           if (blocks[i].parentHash !== blocks[i - 1].hash)

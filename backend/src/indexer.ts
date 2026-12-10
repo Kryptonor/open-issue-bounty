@@ -349,8 +349,33 @@ export class Indexer {
       if (event.name === "WinnerSelected") {
         b.status = "Selected";
         b.winner = a.winner;
+        b.firstTranche = String(BigInt(b.poolTotal) / 2n);
+        b.released = "0";
+        b.challengeVotes = "0";
       }
-      if (event.name === "RewardClaimed") b.status = "Paid";
+      if (event.name === "RewardClaimed") {
+        b.released = String(BigInt(b.released || "0") + BigInt(a.amount));
+        if (b.released === b.poolTotal) b.status = "Paid";
+      }
+      if (event.name === "ChallengeVoted") {
+        b.challengeVotes = String(
+          BigInt(b.challengeVotes || "0") + BigInt(a.votes),
+        );
+      }
+      if (event.name === "WinnerChallenged") {
+        b.status = "Challenged";
+        b.refundableRemaining = String(
+          BigInt(b.poolTotal) - BigInt(b.firstTranche),
+        );
+      }
+      if (event.name === "ChallengeClaimed") {
+        const c = b.contributions[a.contributor.toLowerCase()];
+        if (c) c.refunded = String(BigInt(c.refunded) + BigInt(a.amount));
+        b.refundableRemaining = String(
+          BigInt(b.refundableRemaining) - BigInt(a.amount),
+        );
+        if (b.refundableRemaining === "0") b.status = "Refunded";
+      }
       if (event.name === "RefundClaimed") {
         const c = b.contributions[a.contributor.toLowerCase()];
         if (c) c.refunded = String(BigInt(c.refunded) + BigInt(a.amount));

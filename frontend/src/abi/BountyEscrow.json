@@ -10,6 +10,11 @@
         "internalType": "address",
         "name": "weth_",
         "type": "address"
+      },
+      {
+        "internalType": "uint64",
+        "name": "observationPeriod_",
+        "type": "uint64"
       }
     ],
     "stateMutability": "nonpayable",
@@ -134,6 +139,56 @@
       }
     ],
     "name": "BountyCreated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "contributor",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "amount",
+        "type": "uint256"
+      }
+    ],
+    "name": "ChallengeClaimed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "voter",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "votes",
+        "type": "uint256"
+      }
+    ],
+    "name": "ChallengeVoted",
     "type": "event"
   },
   {
@@ -284,6 +339,25 @@
         "type": "uint256"
       },
       {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "totalVotes",
+        "type": "uint256"
+      }
+    ],
+    "name": "WinnerChallenged",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
         "indexed": true,
         "internalType": "address",
         "name": "winner",
@@ -334,6 +408,32 @@
       }
     ],
     "name": "cancelPending",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      }
+    ],
+    "name": "challenge",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      }
+    ],
+    "name": "claimChallengeRefund",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -502,6 +602,31 @@
             "internalType": "string",
             "name": "acceptanceCriteria",
             "type": "string"
+          },
+          {
+            "internalType": "uint64",
+            "name": "confirmedAt",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint256",
+            "name": "firstTranche",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "released",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "challengeVotes",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "challengeUnclaimed",
+            "type": "uint256"
           }
         ],
         "internalType": "struct BountyEscrow.Bounty",
@@ -567,6 +692,19 @@
         "internalType": "struct BountyEscrow.Submission",
         "name": "",
         "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "observationPeriod",
+    "outputs": [
+      {
+        "internalType": "uint64",
+        "name": "",
+        "type": "uint64"
       }
     ],
     "stateMutability": "view",

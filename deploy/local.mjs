@@ -26,6 +26,7 @@ const weth = await deploy("WrappedEther");
 const escrow = await deploy("BountyEscrow", [
   await token.contract.getAddress(),
   await weth.contract.getAddress(),
+  600,
 ]);
 
 for (let i = 0; i < 5; i++)

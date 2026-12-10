@@ -125,7 +125,7 @@ async function deployed(name: string, factory: any, args: any[] = []) {
 
 const token = await deployed("token", tokenFactory);
 const weth = await deployed("weth", wethFactory);
-const escrow = await deployed("escrow", escrowFactory, [token, weth]);
+const escrow = await deployed("escrow", escrowFactory, [token, weth, 600]);
 const instance = await ethers.getContractAt("BountyEscrow", escrow, signer);
 if (
   (await instance.testToken()).toLowerCase() !== token.toLowerCase() ||

@@ -31,6 +31,7 @@ test("本地多账户闭环、索引重启、重复同步与链重组", async ()
     escrow = await deploy("BountyEscrow", [
       await token.getAddress(),
       await weth.getAddress(),
+      600n,
     ]);
   const receipt = await escrow.deploymentTransaction().wait();
 
@@ -106,7 +107,14 @@ test("本地多账户闭环、索引重启、重复同步与链重组", async ()
       .selectWinner(1, await developer.getAddress(), PROOF);
     await escrow.connect(developer).claimReward(1);
     await idx.sync();
+    assert.equal(idx.snapshot()[0].status, "Selected");
+    assert.equal(idx.snapshot()[0].released, "75");
+    assert.equal(await token.balanceOf(await developer.getAddress()), 75n);
+    await p.send("evm_setNextBlockTimestamp", [submit + 600]);
+    await escrow.connect(developer).claimReward(1);
+    await idx.sync();
     assert.equal(idx.snapshot()[0].status, "Paid");
+    assert.equal(idx.snapshot()[0].released, "150");
     assert.equal(await token.balanceOf(await developer.getAddress()), 150n);
     const winnerEvents = idx.events().filter((e) => e.name === "WinnerSelected");
     assert.equal(winnerEvents.length, 1);
@@ -156,21 +164,54 @@ test("本地多账户闭环、索引重启、重复同步与链重组", async ()
     assert.equal(idx.snapshot().length, 2);
     assert.equal(idx.snapshot()[0].status, "Refunded");
 
-    const other = await deploy("BountyEscrow", [config.token, config.weth]);
+    // 出资人异议：确认后观察期内按出资权重投票，过半冻结尾款并比例退款
+    const now3 = (await p.getBlock("latest")).timestamp;
+    await escrow.createBounty(
+      "https://github.com/a/b/issues/3",
+      "challenge",
+      await reviewer.getAddress(),
+      config.token,
+      now3 + 100,
+      now3 + 200,
+      100n,
+    );
+    await escrow.connect(reviewer).acceptReview(3);
+    await escrow.connect(funder).contribute(3, 40n);
+    await escrow
+      .connect(developer)
+      .submitSolution(3, "https://github.com/a/b/pull/3");
+    await p.send("evm_setNextBlockTimestamp", [now3 + 100]);
+    await escrow
+      .connect(reviewer)
+      .selectWinner(3, await developer.getAddress(), PROOF);
+    await escrow.connect(developer).claimReward(3);
+    await escrow.connect(funder).challenge(3);
+    await escrow.challenge(3);
+    await idx.sync();
+    assert.equal(idx.snapshot()[0].status, "Challenged");
+    assert.equal(idx.snapshot()[0].refundableRemaining, "70");
+    await escrow.connect(funder).claimChallengeRefund(3);
+    await escrow.claimChallengeRefund(3);
+    await idx.sync();
+    assert.equal(idx.snapshot()[0].status, "Refunded");
+    assert.equal(idx.snapshot()[0].refundableRemaining, "0");
+    assert.equal(idx.snapshot().length, 3);
+
+    const other = await deploy("BountyEscrow", [config.token, config.weth, 600n]);
     const conf2 = {
       ...config,
       escrow: await other.getAddress(),
       deploymentBlock: (await other.deploymentTransaction().wait()).blockNumber,
     };
     await token.approve(conf2.escrow, 100n);
-    const now3 = (await p.getBlock("latest")).timestamp;
+    const now4 = (await p.getBlock("latest")).timestamp;
     await other.createBounty(
       "https://github.com/other/repo/issues/1",
       "other",
       await reviewer.getAddress(),
       config.token,
-      now3 + 100,
-      now3 + 200,
+      now4 + 100,
+      now4 + 200,
       10n,
     );
 

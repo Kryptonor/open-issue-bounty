@@ -31,6 +31,8 @@ export function readConfig(): Config {
   return c;
 }
 
+type BlockRef = { number: number; hash: string; parentHash: string };
+
 type Item = {
   name: string;
   args: Record<string, string>;
@@ -141,34 +143,29 @@ export class Indexer {
           fromBlock: start,
           toBlock: end,
         });
-        // 批量读取区块（50 个/请求），避免首次大跨度同步时逐块串行请求过慢。
-        const blocks: any[] = [];
+        // 批量读取区块（50 个/请求）；批量不可用时退回逐块读取，避免整轮同步失败。
+        const blocks: BlockRef[] = [];
         for (let from = start; from <= end; from += 50) {
           const to = Math.min(from + 49, end);
-          const reqs = [];
-          for (let n = from; n <= to; n++)
-            reqs.push({
-              jsonrpc: "2.0",
-              method: "eth_getBlockByNumber",
-              params: ["0x" + n.toString(16), false],
-              id: n,
-            });
-          const resp = (await (
-            await fetch(this.config.rpcUrl, {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(reqs),
-            })
-          ).json()) as any[];
-          for (const item of resp) {
-            if (!item.result || !item.result.hash)
-              throw new Error(`无法读取区块 ${item.id}`);
-            blocks.push({
-              hash: item.result.hash,
-              parentHash: item.result.parentHash,
-              number: parseInt(item.result.number, 16),
-            });
+          let batch: BlockRef[] | null = null;
+          try {
+            batch = await this.readBlockBatch(from, to);
+          } catch {
+            batch = null;
           }
+          if (!batch) {
+            batch = [];
+            for (let n = from; n <= to; n++) {
+              const b = await this.provider.getBlock(n);
+              if (!b || !b.hash) throw new Error(`无法读取区块 ${n}`);
+              batch.push({
+                number: b.number,
+                hash: b.hash,
+                parentHash: b.parentHash,
+              });
+            }
+          }
+          blocks.push(...batch);
         }
         for (let i = 1; i < blocks.length; i++)
           if (blocks[i].parentHash !== blocks[i - 1].hash)
@@ -231,6 +228,39 @@ export class Indexer {
     } finally {
       this.running = false;
     }
+  }
+
+  // 单次批量拉取区块头；任何格式异常都抛错，由调用方退回逐块读取。
+  private async readBlockBatch(from: number, to: number): Promise<BlockRef[]> {
+    const reqs = [];
+    for (let n = from; n <= to; n++)
+      reqs.push({
+        jsonrpc: "2.0",
+        method: "eth_getBlockByNumber",
+        params: ["0x" + n.toString(16), false],
+        id: n,
+      });
+    const res = await fetch(this.config.rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(reqs),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) throw new Error(`批量读取区块失败：HTTP ${res.status}`);
+    const payload = (await res.json()) as unknown;
+    if (!Array.isArray(payload) || payload.length !== reqs.length)
+      throw new Error("批量读取区块响应格式异常");
+    const items = payload.map((item: any) => {
+      if (!item?.result?.hash) throw new Error(`无法读取区块 ${item?.id}`);
+      return {
+        number: parseInt(item.result.number, 16),
+        hash: String(item.result.hash),
+        parentHash: String(item.result.parentHash),
+      };
+    });
+    // JSON-RPC 批量响应的顺序不保证与请求一致，按区块号排序后再校验父哈希链。
+    items.sort((a, b) => a.number - b.number);
+    return items;
   }
 
   health() {

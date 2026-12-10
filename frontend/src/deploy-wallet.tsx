@@ -105,11 +105,14 @@ function App() {
         return step.address;
       }
 
+      // 演示部署使用 10 分钟观察期；生产语义可按需调整（构造参数）。
+      const observationPeriod = 600;
       const token = await deploy("测试 ERC20", tokenArtifact);
       const weth = await deploy("测试 WETH", wethArtifact);
       const escrow = await deploy("悬赏托管合约", escrowArtifact, [
         token,
         weth,
+        observationPeriod,
       ]);
 
       const c = new Contract(escrow, escrowArtifact.abi, provider);
@@ -124,6 +127,7 @@ function App() {
         token,
         weth,
         escrow,
+        observationPeriod,
         deploymentBlock: record.stages["悬赏托管合约"].block,
         apiBaseUrl: "",
       };

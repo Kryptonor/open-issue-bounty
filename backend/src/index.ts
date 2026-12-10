@@ -93,6 +93,7 @@ const statuses = new Set([
   "Paid",
   "Refunding",
   "Refunded",
+  "Challenged",
 ]);
 function page(value: unknown, fallback: number, max: number): number | null {
   if (value === undefined) return fallback;

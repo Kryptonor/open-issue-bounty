@@ -16,6 +16,7 @@ async function setup(adversarial = false) {
   const escrow = await ethers.deployContract("BountyEscrow", [
     await token.getAddress(),
     await weth.getAddress(),
+    600n,
   ]);
 
   await token.mint(owner.address, 10000n);
@@ -171,10 +172,20 @@ describe("Bounty escrow", function () {
     await expect(
       escrow.connect(other).claimReward(1),
     ).to.be.revertedWithCustomError(escrow, "Unauthorized");
+    // 两段放款：确认后立即释放首笔（一半），观察期结束前尾款不可领
     await expect(escrow.connect(developer).claimReward(1))
       .to.emit(escrow, "RewardClaimed")
-      .withArgs(1, developer.address, 150n);
+      .withArgs(1, developer.address, 75n);
+    expect(await token.balanceOf(developer.address)).eq(75n);
+    await expect(
+      escrow.connect(developer).claimReward(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidTime");
+    await networkHelpers.time.increase(600);
+    await expect(escrow.connect(developer).claimReward(1))
+      .to.emit(escrow, "RewardClaimed")
+      .withArgs(1, developer.address, 75n);
     expect(await token.balanceOf(developer.address)).eq(150n);
+    expect((await escrow.getBounty(1)).status).eq(3n);
 
     await expect(
       escrow.connect(developer).claimReward(1),
@@ -408,6 +419,9 @@ describe("Bounty escrow", function () {
     await networkHelpers.time.increase(1000000);
     expect((await escrow.getBounty(1)).status).eq(2n);
     await escrow.connect(developer).claimReward(1);
+    expect(await token.balanceOf(await escrow.getAddress())).eq(50n);
+    await escrow.connect(developer).claimReward(1);
+    expect((await escrow.getBounty(1)).status).eq(3n);
     expect(await token.balanceOf(await escrow.getAddress())).eq(0n);
     expect(await ethers.provider.getBalance(await weth.getAddress())).eq(
       await weth.totalSupply(),
@@ -434,6 +448,9 @@ describe("Bounty escrow", function () {
     await token.configure(false, await escrow.getAddress(), payload);
     await escrow.connect(developer).claimReward(1);
     expect(await token.reentrySucceeded()).eq(false);
+    expect(await token.balanceOf(developer.address)).eq(50n);
+    await networkHelpers.time.increase(600);
+    await escrow.connect(developer).claimReward(1);
     expect(await token.balanceOf(developer.address)).eq(100n);
   });
 
@@ -571,6 +588,73 @@ describe("Bounty escrow", function () {
     await expect(
       escrow.connect(reviewer).selectWinner(1, developer.address, ZERO_PROOF),
     ).to.be.revertedWithCustomError(escrow, "InvalidInput");
+  });
+
+  it("challenges freeze the tail and refund it to contributors without rounding dust", async function () {
+    const f = await setup();
+    const { escrow, owner, reviewer, funder, developer, token, submit, networkHelpers } =
+      f;
+    await f.create();
+    await escrow.connect(reviewer).acceptReview(1);
+    await escrow.connect(funder).contribute(1, 40n);
+    await escrow.connect(developer).submitSolution(1, "pr");
+    await networkHelpers.time.setNextBlockTimestamp(submit);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
+    // 两段放款：首笔 70（池 140）
+    await escrow.connect(developer).claimReward(1);
+    expect(await token.balanceOf(developer.address)).eq(70n);
+    // 观察期内出资人异议：40 票未过半 → 仍 Selected；重复投票被拒
+    await expect(escrow.connect(funder).challenge(1))
+      .to.emit(escrow, "ChallengeVoted")
+      .withArgs(1, funder.address, 40n);
+    expect((await escrow.getBounty(1)).status).eq(2n);
+    await expect(
+      escrow.connect(funder).challenge(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidState");
+    // 发起人补投 100 票 → 140 > 70 → 异议成立，冻结 70
+    await expect(escrow.challenge(1))
+      .to.emit(escrow, "WinnerChallenged")
+      .withArgs(1, 140n);
+    expect((await escrow.getBounty(1)).status).eq(6n);
+    expect((await escrow.getBounty(1)).refundableRemaining).eq(70n);
+    // 尾款冻结：获奖者不可再领
+    await expect(
+      escrow.connect(developer).claimReward(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidTime");
+    // 出资人按剩余比例取回：funder 40/140 → 20
+    await expect(escrow.connect(funder).claimChallengeRefund(1))
+      .to.emit(escrow, "ChallengeClaimed")
+      .withArgs(1, funder.address, 20n);
+    expect(await token.balanceOf(funder.address)).eq(9980n);
+    await expect(
+      escrow.connect(funder).claimChallengeRefund(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidInput");
+    // 发起人领取剩余 50 → 精确清零 → Refunded
+    await expect(escrow.claimChallengeRefund(1))
+      .to.emit(escrow, "ChallengeClaimed")
+      .withArgs(1, owner.address, 50n);
+    expect((await escrow.getBounty(1)).status).eq(5n);
+    expect(await token.balanceOf(await escrow.getAddress())).eq(0n);
+  });
+
+  it("rejects challenges outside the observation window and by non-contributors", async function () {
+    const f = await setup();
+    const { escrow, reviewer, developer, other, submit, networkHelpers } = f;
+    await f.create();
+    await escrow.connect(reviewer).acceptReview(1);
+    await expect(
+      escrow.challenge(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidState");
+    await escrow.connect(developer).submitSolution(1, "pr");
+    await networkHelpers.time.setNextBlockTimestamp(submit);
+    await escrow.connect(reviewer).selectWinner(1, developer.address, PROOF);
+    await expect(
+      escrow.connect(other).challenge(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidInput");
+    await networkHelpers.time.increase(600);
+    await expect(
+      escrow.challenge(1),
+    ).to.be.revertedWithCustomError(escrow, "InvalidTime");
   });
 });
 

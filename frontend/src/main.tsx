@@ -57,6 +57,7 @@ const labels: Record<string, string> = {
   Paid: "已发放",
   Refunding: "退款中",
   Refunded: "已退款",
+  Challenged: "争议中",
 };
 
 const stateNames = [
@@ -66,6 +67,7 @@ const stateNames = [
   "Paid",
   "Refunding",
   "Refunded",
+  "Challenged",
 ];
 
 function phase(status: string, submit: number, review: number, now: number) {
@@ -230,6 +232,11 @@ function App() {
               winner: b.winner,
               issueUrl: b.issueUrl,
               acceptanceCriteria: b.acceptanceCriteria,
+              confirmedAt: Number(b.confirmedAt),
+              firstTranche: b.firstTranche,
+              released: b.released,
+              challengeVotes: b.challengeVotes,
+              observationPeriod: Number(await contract.observationPeriod()),
               own,
             });
         }
@@ -1213,14 +1220,101 @@ function App() {
                         </>
                       )}
 
-                      {detail.status === 2 && same(account, detail.winner) && (
-                        <button
-                          className="primary"
-                          disabled={busy}
-                          onClick={() => call("claimReward", [], "领取奖励")}
-                        >
-                          领取全部奖池
-                        </button>
+                      {detail.status === 2 &&
+                        same(account, detail.winner) && (
+                          <>
+                            {detail.released < detail.firstTranche ? (
+                              <button
+                                className="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  call("claimReward", [], "领取首笔奖励")
+                                }
+                              >
+                                领取首笔奖励（
+                                {formatEther(detail.firstTranche)}）
+                              </button>
+                            ) : clock >=
+                              detail.confirmedAt + detail.observationPeriod ? (
+                              <button
+                                className="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  call("claimReward", [], "领取尾款奖励")
+                                }
+                              >
+                                领取尾款奖励
+                              </button>
+                            ) : (
+                              <p className="hint">
+                                尾款将于{" "}
+                                {date(
+                                  detail.confirmedAt +
+                                    detail.observationPeriod,
+                                )}{" "}
+                                解锁；观察期内出资人可提出异议。
+                              </p>
+                            )}
+                          </>
+                        )}
+
+                      {detail.status === 2 &&
+                        !same(account, detail.winner) &&
+                        detail.own > 0n && (
+                          <>
+                            {clock <
+                            detail.confirmedAt + detail.observationPeriod ? (
+                              <button
+                                disabled={busy}
+                                onClick={() =>
+                                  call("challenge", [], "提出异议")
+                                }
+                              >
+                                对结果提出异议（票权{" "}
+                                {formatEther(detail.own)}）
+                              </button>
+                            ) : (
+                              <p className="hint">
+                                观察期已结束，异议窗口关闭。
+                              </p>
+                            )}
+                            <p className="hint">
+                              已投异议票{" "}
+                              {formatEther(detail.challengeVotes)} / 阈值{" "}
+                              {formatEther(detail.poolTotal / 2n)}
+                            </p>
+                          </>
+                        )}
+
+                      {detail.status === 6 && (
+                        <>
+                          {same(account, detail.winner) &&
+                            detail.released < detail.firstTranche && (
+                              <button
+                                className="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                  call("claimReward", [], "领取首笔奖励")
+                                }
+                              >
+                                领取首笔奖励
+                              </button>
+                            )}
+                          {detail.own > 0n && (
+                            <button
+                              disabled={busy}
+                              onClick={() =>
+                                call(
+                                  "claimChallengeRefund",
+                                  [],
+                                  "领取争议退款",
+                                )
+                              }
+                            >
+                              领取争议退款
+                            </button>
+                          )}
+                        </>
                       )}
 
                       {detail.status === 1 &&

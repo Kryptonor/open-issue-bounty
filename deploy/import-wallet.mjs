@@ -56,7 +56,10 @@ try {
     let data = artifact.bytecode;
     if (key === "escrow")
       data += AbiCoder.defaultAbiCoder()
-        .encode(["address", "address"], [config.token, config.weth])
+        .encode(
+          ["address", "address", "uint64"],
+          [config.token, config.weth, config.observationPeriod],
+        )
         .slice(2);
     if (tx.data.toLowerCase() !== data.toLowerCase())
       throw new Error(`${stage} 的部署字节码或构造参数不匹配当前编译产物`);

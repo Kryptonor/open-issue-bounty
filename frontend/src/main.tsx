@@ -5,7 +5,7 @@ import {
   JsonRpcProvider,
   Contract,
   formatEther,
-  isAddress,
+  getAddress,
   parseEther,
 } from "ethers";
 import escrowArtifact from "./abi/BountyEscrow.json";
@@ -78,11 +78,15 @@ function phase(status: string, submit: number, review: number, now: number) {
 }
 
 const short = (s: string) => (s ? `${s.slice(0, 6)}…${s.slice(-4)}` : "—");
-// 云端部署使用同域相对路径（如 /api/rpc）；ethers 需要完整地址，按当前站点源解析。
-const resolveHttpUrl = (value: string) =>
-  /^https?:\/\//i.test(value) ? value : window.location.origin + value;
 const date = (s: string | number) =>
   new Date(Number(s) * 1000).toLocaleString("zh-CN", { timeZoneName: "short" });
+const shortDate = (s: string | number) =>
+  new Date(Number(s) * 1000).toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 
 function validGithub(url: string, kind: "issues" | "pull") {
@@ -99,6 +103,43 @@ function validGithub(url: string, kind: "issues" | "pull") {
     return false;
   }
 }
+
+// 只校验 40 位十六进制，再统一归一化成 checksum 地址；
+// ethers 的 isAddress 对混合大小写会严格校验，粘贴地址时极易误判为无效。
+function normalizeAddress(value: string): string | null {
+  const raw = value.trim();
+  if (!/^0x[0-9a-fA-F]{40}$/.test(raw) || /^0x0{40}$/i.test(raw)) return null;
+  try {
+    return getAddress(raw.toLowerCase());
+  } catch {
+    return null;
+  }
+}
+
+function remaining(deadline: number, now: number) {
+  if (!now) return "—";
+  const s = deadline - now;
+  if (s <= 0) return "已截止";
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d) return `${d} 天 ${h} 小时`;
+  if (h) return `${h} 小时 ${m} 分`;
+  return `${m} 分`;
+}
+
+const statusTone: Record<string, string> = {
+  Pending: "amber",
+  Open: "mint",
+  Selected: "blue",
+  Paid: "slate",
+  Refunding: "rose",
+  Refunded: "slate",
+  Challenged: "rose",
+};
+
+const repoOf = (url: string) =>
+  url.replace(/^https:\/\/github\.com\//, "").replace(/\/$/, "") || url;
 
 function App() {
   const [page, setPage] = useState(1),
@@ -121,6 +162,22 @@ function App() {
     [contributions, setContributions] = useState<any[]>([]),
     [clock, setClock] = useState(0),
     [balances, setBalances] = useState({ eth: "0", token: "0", weth: "0" });
+  const [theme, setTheme] = useState<"dark" | "light">(() => {
+    try {
+      return localStorage.getItem("theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("theme", theme);
+    } catch {
+      /* 隐私模式下忽略 */
+    }
+  }, [theme]);
 
   const [issue, setIssue] = useState(""),
     [criteria, setCriteria] = useState(""),
@@ -150,9 +207,11 @@ function App() {
       rpcRef.current?.provider.destroy();
       rpcRef.current = {
         url: cfg.rpcUrl,
-        provider: new JsonRpcProvider(resolveHttpUrl(cfg.rpcUrl), undefined, {
-          cacheTimeout: -1,
-        }),
+        provider: new JsonRpcProvider(
+          /^https?:\/\//i.test(cfg.rpcUrl) ? cfg.rpcUrl : window.location.origin + cfg.rpcUrl,
+          undefined,
+          { cacheTimeout: -1 },
+        ),
       };
     }
     return rpcRef.current.provider;
@@ -169,7 +228,7 @@ function App() {
 
   const scopeFilter =
     scope === "active"
-      ? "Pending,Open,Refunding,Selected"
+      ? "Pending,Open,Refunding,Selected,Challenged"
       : scope === "settled"
         ? "Paid,Refunded"
         : "";
@@ -421,9 +480,10 @@ function App() {
         throw new Error("请输入有效的 GitHub Issue 链接。");
       if (bytes(issue) > 512 || bytes(criteria) > 1024)
         throw new Error("输入文字超过字节限制。");
-      if (!isAddress(reviewer) || /^0x0{40}$/i.test(reviewer))
-        throw new Error("审核人地址无效。");
-      if (account && same(reviewer, account))
+      const reviewerAddress = normalizeAddress(reviewer);
+      if (!reviewerAddress)
+        throw new Error("审核人地址无效，请填写 0x 开头的 40 位十六进制地址。");
+      if (account && same(reviewerAddress, account))
         throw new Error("审核人不能是发起人本人。");
       const a = parseEther(amount);
       if (a <= 0n) throw new Error("首笔金额必须大于零。");
@@ -440,7 +500,7 @@ function App() {
         return new Contract(cfg.escrow, escrowArtifact, signer).createBounty(
           issue,
           criteria,
-          reviewer,
+          reviewerAddress,
           asset,
           s,
           r,
@@ -536,22 +596,51 @@ function App() {
     setView("detail");
   };
 
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice(`已复制 ${short(text)}`);
+    } catch {
+      setNotice("复制失败，请手动选择复制");
+    }
+  };
+
+  const poolRows = rows.filter((r) => r.poolTotal && BigInt(r.poolTotal) > 0n);
+  const poolTokens = [...new Set(poolRows.map((r) => r.token))];
+  const poolSum = poolRows.reduce((acc, r) => acc + BigInt(r.poolTotal), 0n);
+  const poolLabel =
+    poolTokens.length === 1
+      ? `${formatEther(poolSum)} ${same(poolTokens[0], cfg?.token || "") ? "OBT" : "OBWETH"}`
+      : poolTokens.length > 1
+        ? "多资产"
+        : "—";
+  const syncLabel = sync?.ok
+    ? sync.lag
+      ? `同步中 · 落后 ${sync.lag}`
+      : `已同步 · 区块 ${sync.cursor}`
+    : "索引暂不可用";
+
   return (
-    <>
+    <div className="app">
       <header className="topbar">
         <button className="brand" onClick={() => setView("list")}>
-          <img
-            className="brand-mark"
-            src="/logo.png"
-            alt=""
-            width="48"
-            height="48"
-          />
-          <span>
+          <span className="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="26" height="26">
+              <path
+                d="M16 3 4 10v12l12 7 12-7V10L16 3Z"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+              />
+              <path d="M16 9.5 9.5 13v6L16 22.5 22.5 19v-6L16 9.5Z" fill="currentColor" opacity=".55" />
+            </svg>
+          </span>
+          <span className="brand-text">
             联合悬赏<small>开源问题协作平台</small>
           </span>
         </button>
-        <nav aria-label="主导航">
+
+        <nav className="nav" aria-label="主导航">
           <button
             className={view === "list" ? "active" : ""}
             onClick={() => setView("list")}
@@ -565,85 +654,128 @@ function App() {
             测试资产
           </button>
         </nav>
-        <button className="wallet" onClick={selectAccount} disabled={accountRequestPending} aria-label={accountRequestPending ? "等待钱包确认账户请求" : account ? `当前钱包账户 ${account}，选择账户` : "连接钱包"}>
-          {accountRequestPending ? "等待钱包确认…" : account ? <><span>{short(account)}</span><span className="wallet-action">切换</span></> : "连接钱包"}
-        </button>
+
+        <div className="topbar-right">
+          <span className={`net ${wrong ? "bad" : ""}`} title="后端读取链上事件更新列表；区块号不代表交易确认数">
+            <i className="dot" />
+            {cfg ? `链 ${cfg.chainId}` : "读取配置"}
+            <em>{syncLabel}</em>
+          </span>
+          {wrong && (
+            <button className="ghost small" onClick={switchChain}>
+              切网络
+            </button>
+          )}
+          <button
+            className="icon-btn"
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+            aria-label={theme === "light" ? "切换到深色" : "切换到浅色"}
+            title={theme === "light" ? "切换到深色" : "切换到浅色"}
+          >
+            {theme === "light" ? (
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <path d="M20 14.4A8.4 8.4 0 1 1 9.6 4a6.6 6.6 0 0 0 10.4 10.4Z" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="wallet"
+            onClick={selectAccount}
+            disabled={accountRequestPending}
+            aria-label={
+              accountRequestPending
+                ? "等待钱包确认账户请求"
+                : account
+                  ? `当前钱包账户 ${account}，选择账户`
+                  : "连接钱包"
+            }
+          >
+            {accountRequestPending ? (
+              "等待钱包…"
+            ) : account ? (
+              <>
+                <i className="dot live" />
+                <span className="mono">{short(account)}</span>
+                <span className="wallet-action">切换</span>
+              </>
+            ) : (
+              "连接钱包"
+            )}
+          </button>
+        </div>
       </header>
 
       <main className="shell">
-        <div className="network">
-          <span className={wrong ? "dot bad" : "dot"}></span>
-          {cfg ? `测试环境 · 链 ${cfg.chainId}` : "正在读取部署配置"}
-          <span className="network-right" title="后端读取链上事件以更新悬赏列表；区块数字不代表钱包状态或交易确认次数。">
-            {sync?.ok
-              ? sync.lag
-                ? `悬赏列表同步中 · 落后 ${sync.lag} 个区块`
-                : `悬赏列表已同步 · 区块 ${sync.cursor}`
-              : "悬赏列表同步暂不可用"}
-          </span>
-          {wrong && <button onClick={switchChain}>切换钱包网络</button>}
-        </div>
-
         {error && (
-          <div className="message error" role="alert">
-            {error}
+          <div className="banner error" role="alert">
+            <span>{error}</span>
             <button onClick={() => setError("")} aria-label="关闭错误">
               ×
             </button>
           </div>
         )}
 
-        {notice && (
-          <div className="message" role="status">
-            {notice}
-          </div>
-        )}
-
         {view === "list" && (
           <>
-            <section className="intro">
-              <div>
-                <p className="breadcrumb">开源协作 / 悬赏广场</p>
-                <h1>
-                  一起解决，
-                  <br />
-                  <span>值得解决的问题。</span>
-                </h1>
-                <p>
-                  为公开 Issue
-                  汇聚支持，让贡献有迹可循。所有资金和审核结果以链上记录为准。
-                </p>
+            <section className="hero">
+              <div className="hero-grid" aria-hidden="true" />
+              <p className="eyebrow">开源协作 / ISSUE BOUNTY</p>
+              <h1>
+                把问题摆上货架
+                <br />
+                <span>让解决的每一步都上链。</span>
+              </h1>
+              <p className="lede">
+                为公开 Issue 汇集资金、公开征集方案、按链上记录结算。
+                出资、提交、审核，全部可验证、可追溯。
+              </p>
+              <div className="hero-actions">
                 <button className="primary" onClick={() => setView("create")}>
-                  发起悬赏 <span>↗</span>
+                  发起悬赏 <span aria-hidden="true">↗</span>
+                </button>
+                <button className="ghost" onClick={() => setView("asset")}>
+                  查看测试资产
                 </button>
               </div>
-              <aside className="intro-note">
-                <span className="note-rule"></span>
-                <p>
-                  共同出资
-                  <br />
-                  公开提交
-                  <br />
-                  链上结算
-                </p>
-                <small>测试环境 · 仅使用测试资产</small>
-              </aside>
+
+              <div className="metrics">
+                <div className="metric">
+                  <small>当前筛选</small>
+                  <b>{total}</b>
+                  <span>项悬赏</span>
+                </div>
+                <div className="metric">
+                  <small>本页在托资金</small>
+                  <b>{poolLabel}</b>
+                  <span>合约托管中</span>
+                </div>
+                <div className="metric">
+                  <small>链上时间</small>
+                  <b className="mono">{clock ? shortDate(clock) : "读取中"}</b>
+                  <span>{wrong ? "钱包网络不一致" : `链 ${cfg?.chainId ?? "—"} · 只读 RPC`}</span>
+                </div>
+              </div>
             </section>
 
-            <section className="list-section">
-              <div className="section-head">
+            <section className="board">
+              <div className="board-head">
                 <div>
                   <h2>
                     {scope === "active"
-                      ? "正在协作的悬赏"
+                      ? "正在协作"
                       : scope === "settled"
-                        ? "已结算的悬赏"
+                        ? "已结算"
                         : "全部悬赏"}
                   </h2>
-                  <p>浏览问题，查看资金与提交情况</p>
+                  <p>点击卡片查看资金、方案与操作</p>
                 </div>
-                <div className="list-controls">
-                  <div className="tabs" role="tablist">
+                <div className="controls">
+                  <div className="segmented" role="tablist">
                     {(
                       [
                         ["active", "进行中"],
@@ -653,6 +785,8 @@ function App() {
                     ).map(([key, text]) => (
                       <button
                         key={key}
+                        role="tab"
+                        aria-selected={scope === key}
                         className={scope === key ? "active" : ""}
                         onClick={() => {
                           setScope(key);
@@ -664,7 +798,7 @@ function App() {
                     ))}
                   </div>
                   {account && (
-                    <label className="mine">
+                    <label className="switch">
                       <input
                         type="checkbox"
                         checked={onlyMine}
@@ -673,77 +807,83 @@ function App() {
                           setPage(1);
                         }}
                       />
+                      <span className="track" />
                       只看与我相关
                     </label>
                   )}
-                  <span className="count">{total} 项</span>
                 </div>
               </div>
 
               {rows.length === 0 ? (
                 <div className="empty">
-                  <strong>
-                    {scope !== "all" || onlyMine
-                      ? "该筛选下暂无悬赏"
-                      : "还没有悬赏"}
-                  </strong>
+                  <b>
+                    {scope !== "all" || onlyMine ? "该筛选下暂无悬赏" : "还没有悬赏"}
+                  </b>
                   <p>
                     {scope !== "all" || onlyMine
-                      ? "可以切换页签或关闭筛选查看其他悬赏。"
+                      ? "切换页签或关闭筛选，看看其他悬赏。"
                       : "部署并启动索引后，可以从第一项公开问题开始。"}
                   </p>
-                  <button onClick={() => setView("create")}>
+                  <button className="ghost" onClick={() => setView("create")}>
                     创建第一项悬赏 →
                   </button>
                 </div>
               ) : (
-                <div className="bounty-list">
-                  {rows.map((b) => (
-                    <button
-                      className="bounty-row"
-                      key={b.id}
-                      onClick={() => go(b.id)}
-                    >
-                      <span className="row-id">#{b.id.padStart(3, "0")}</span>
-                      <span className="row-main">
-                        <strong>
-                          {b.issueUrl.replace("https://github.com/", "")}
-                        </strong>
-                        <small>
-                          {b.acceptanceCriteria || "未填写验收说明"}
-                        </small>
-                      </span>
-                      <span className="row-meta">
-                        <b>
-                          {formatEther(b.poolTotal)}{" "}
-                          {same(b.token, cfg?.token || "") ? "OBT" : "OBWETH"}
-                        </b>
-                        <small>提交截止 {date(b.submitDeadline)}</small>
-                      </span>
-                      <span className="state">
-                        {phase(
-                          b.status,
-                          Number(b.submitDeadline),
-                          Number(b.reviewDeadline),
-                          clock,
-                        )}
-                      </span>
-                      <span className="arrow">↗</span>
-                    </button>
-                  ))}
+                <div className="cards">
+                  {rows.map((b) => {
+                    const st = phase(
+                      b.status,
+                      Number(b.submitDeadline),
+                      Number(b.reviewDeadline),
+                      clock,
+                    );
+                    const tone = statusTone[b.status] || "slate";
+                    const left = remaining(Number(b.submitDeadline), clock);
+                    return (
+                      <button className="card" key={b.id} onClick={() => go(b.id)}>
+                        <span className="card-top">
+                          <span className="repo mono">{repoOf(b.issueUrl)}</span>
+                          <span className={`pill ${tone}`}>{st}</span>
+                        </span>
+                        <span className="card-title">
+                          {b.acceptanceCriteria || "发起人未填写验收说明"}
+                        </span>
+                        <span className="card-meta">
+                          <span>
+                            <small>奖池</small>
+                            <b className="mono">
+                              {formatEther(b.poolTotal)}{" "}
+                              <em>{same(b.token, cfg?.token || "") ? "OBT" : "OBWETH"}</em>
+                            </b>
+                          </span>
+                          <span>
+                            <small>提交截止</small>
+                            <b className="mono">{shortDate(b.submitDeadline)}</b>
+                          </span>
+                          <span>
+                            <small>{left === "已截止" ? "状态" : "剩余"}</small>
+                            <b className={left === "已截止" ? "muted" : "accent"}>{left}</b>
+                          </span>
+                        </span>
+                        <span className="card-go" aria-hidden="true">↗</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 
               {total > 20 && (
-                <div className="pagination">
+                <div className="pager">
                   <button
+                    className="ghost"
                     disabled={page <= 1}
                     onClick={() => setPage(page - 1)}
                   >
                     上一页
                   </button>
-                  <span>第 {page} 页</span>
+                  <span className="mono">第 {page} 页</span>
                   <button
+                    className="ghost"
                     disabled={page * 20 >= total}
                     onClick={() => setPage(page + 1)}
                   >
@@ -756,151 +896,202 @@ function App() {
         )}
 
         {view === "create" && (
-          <section className="content">
+          <section className="page">
             <button className="back" onClick={() => setView("list")}>
               ← 返回悬赏广场
             </button>
-            <div className="page-heading">
+            <div className="page-head">
               <h1>发起一项悬赏</h1>
-              <p>
-                先描述问题和验收要求，审核人接受后，其他人才能出资或提交方案。
-              </p>
+              <p>先描述问题和验收要求，审核人接受后，其他人才能出资或提交方案。</p>
             </div>
 
-            <form onSubmit={create} className="form-grid">
-              <label className="wide">
-                GitHub Issue 链接
-                <input
-                  value={issue}
-                  onChange={(e) => setIssue(e.target.value)}
-                  placeholder="https://github.com/owner/repo/issues/1"
-                  required
-                />
-                <small>{bytes(issue)} / 512 字节</small>
-              </label>
+            <form onSubmit={create} className="create-layout">
+              <div className="panel form">
+                <label className="field">
+                  <span>GitHub Issue 链接</span>
+                  <input
+                    value={issue}
+                    onChange={(e) => setIssue(e.target.value)}
+                    placeholder="https://github.com/owner/repo/issues/1"
+                    required
+                  />
+                  <small>{bytes(issue)} / 512 字节</small>
+                </label>
 
-              <label className="wide">
-                验收说明
-                <textarea
-                  value={criteria}
-                  onChange={(e) => setCriteria(e.target.value)}
-                  rows={4}
-                  placeholder="说明需要解决的问题和验收方式"
-                />
-                <small>{bytes(criteria)} / 1024 字节 · 内容公开上链</small>
-              </label>
+                <label className="field">
+                  <span>验收说明</span>
+                  <textarea
+                    value={criteria}
+                    onChange={(e) => setCriteria(e.target.value)}
+                    rows={4}
+                    placeholder="说明需要解决的问题和验收方式"
+                  />
+                  <small>{bytes(criteria)} / 1024 字节 · 内容公开上链</small>
+                </label>
 
-              <label className="wide">
-                审核人钱包地址
-                <input
-                  value={reviewer}
-                  onChange={(e) => setReviewer(e.target.value)}
-                  placeholder="0x…"
-                  required
-                />
-              </label>
+                <label className="field">
+                  <span>审核人钱包地址</span>
+                  <input
+                    value={reviewer}
+                    onChange={(e) => setReviewer(e.target.value)}
+                    placeholder="0x…"
+                    required
+                  />
+                </label>
 
-              <label>
-                奖池资产
-                <select
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                >
-                  <option value="token">测试代币 OBT</option>
-                  <option value="weth">包装测试 ETH · OBWETH</option>
-                </select>
-              </label>
+                <div className="row">
+                  <label className="field">
+                    <span>奖池资产</span>
+                    <select value={token} onChange={(e) => setToken(e.target.value)}>
+                      <option value="token">测试代币 OBT</option>
+                      <option value="weth">包装测试 ETH · OBWETH</option>
+                    </select>
+                  </label>
 
-              <label>
-                首笔出资
-                <input
-                  type="number"
-                  step="any"
-                  min="0"
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  required
-                />
-              </label>
+                  <label className="field">
+                    <span>首笔出资</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={amount}
+                      onChange={(e) => setAmount(e.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
 
-              <label>
-                提交截止时间
-                <input
-                  type="datetime-local"
-                  value={submit}
-                  onChange={(e) => setSubmit(e.target.value)}
-                  required
-                />
-              </label>
+                <div className="row">
+                  <label className="field">
+                    <span>提交截止时间</span>
+                    <input
+                      type="datetime-local"
+                      value={submit}
+                      onChange={(e) => setSubmit(e.target.value)}
+                      required
+                    />
+                  </label>
 
-              <label>
-                审核截止时间
-                <input
-                  type="datetime-local"
-                  value={review}
-                  onChange={(e) => setReview(e.target.value)}
-                  required
-                />
-              </label>
+                  <label className="field">
+                    <span>审核截止时间</span>
+                    <input
+                      type="datetime-local"
+                      value={review}
+                      onChange={(e) => setReview(e.target.value)}
+                      required
+                    />
+                  </label>
+                </div>
 
-              <p className="hint wide">
-                时间按本地时区输入，实际判断以链上区块时间为准（当前链上时间：
-                {clock ? date(clock) : "读取中"}）。创建前可能需要一笔代币授权交易。
-              </p>
-
-              {wrong && (
-                <p className="hint wide alert" role="alert">
-                  钱包网络与平台不符（平台链 ID {cfg?.chainId}
-                  ），请先在钱包中切换网络。{" "}
-                  <button
-                    className="link-button"
-                    type="button"
-                    onClick={switchChain}
-                  >
-                    切换钱包网络
-                  </button>
+                <p className="hint">
+                  时间按本地时区输入，实际判断以链上区块时间为准（当前链上时间：
+                  {clock ? date(clock) : "读取中"}）。创建前可能需要一笔代币授权交易。
                 </p>
-              )}
 
-              <button
-                className="primary"
-                disabled={busy || !account || !!wrong}
-              >
-                授权并创建悬赏
-              </button>
+                {wrong && (
+                  <p className="hint alert" role="alert">
+                    钱包网络与平台不符（平台链 ID {cfg?.chainId}），请先切换。
+                    <button className="link" type="button" onClick={switchChain}>
+                      切换钱包网络
+                    </button>
+                  </p>
+                )}
+
+                <button className="primary block" disabled={busy || !account || !!wrong}>
+                  {busy ? "处理中…" : "授权并创建悬赏"}
+                </button>
+              </div>
+
+              <aside className="panel preview">
+                <div className="preview-head">
+                  <small>实时预览</small>
+                  <span className="pill mint">草稿</span>
+                </div>
+                <div className="card-top">
+                  <span className="repo mono">
+                    {issue ? repoOf(issue) : "owner/repo/issues/1"}
+                  </span>
+                </div>
+                <p className="card-title">
+                  {criteria || "验收说明会显示在这里，公开上链，请勿填写敏感信息。"}
+                </p>
+                <div className="card-meta">
+                  <div>
+                    <small>奖池</small>
+                    <b className="mono">
+                      {amount || "0.0"}{" "}
+                      <em>{token === "token" ? "OBT" : "OBWETH"}</em>
+                    </b>
+                  </div>
+                  <div>
+                    <small>提交截止</small>
+                    <b className="mono">
+                      {submit
+                        ? new Date(submit).toLocaleString("zh-CN", {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })
+                        : "—"}
+                    </b>
+                  </div>
+                  <div>
+                    <small>审核人</small>
+                    <b className="mono">
+                      {normalizeAddress(reviewer) ? short(reviewer) : "未填写"}
+                    </b>
+                  </div>
+                </div>
+                <ul className="checklist">
+                  <li className={validGithub(issue, "issues") ? "ok" : ""}>Issue 链接格式</li>
+                  <li className={normalizeAddress(reviewer) ? "ok" : ""}>审核人地址</li>
+                  <li className={amount && Number(amount) > 0 ? "ok" : ""}>首笔出资</li>
+                  <li className={submit && review ? "ok" : ""}>两个截止时间</li>
+                </ul>
+              </aside>
             </form>
           </section>
         )}
 
         {view === "asset" && (
-          <section className="content">
-            <p className="breadcrumb">钱包 / 测试资产</p>
-            <div className="page-heading">
+          <section className="page">
+            <div className="page-head">
               <h1>测试资产</h1>
               <p>这些资产仅用于测试，不具有真实价值。</p>
             </div>
 
             <div className="balance-grid">
-              <div>
+              <div className="panel balance">
                 <small>测试 ETH</small>
-                <strong>{balances.eth}</strong>
+                <b className="mono">{Number(balances.eth).toFixed(4)}</b>
+                <span>原生币 · 用于手续费</span>
               </div>
-              <div>
+              <div className="panel balance">
                 <small>测试代币 OBT</small>
-                <strong>{balances.token}</strong>
+                <b className="mono">{Number(balances.token).toFixed(4)}</b>
+                <span>ERC20 · 部署者分发</span>
               </div>
-              <div>
+              <div className="panel balance">
                 <small>包装测试 ETH · OBWETH</small>
-                <strong>{balances.weth}</strong>
+                <b className="mono">{Number(balances.weth).toFixed(4)}</b>
+                <span>1:1 可兑换回 ETH</span>
               </div>
             </div>
 
-            <div className="asset-form">
-              <h2>包装或提取 ETH</h2>
-              <p>以 1:1 转换测试 ETH 与本项目部署的 OBWETH。</p>
-
-              <label>
-                数量
+            <div className="panel wrap">
+              <div>
+                <h2>包装或提取 ETH</h2>
+                <p className="hint">
+                  以 1:1 转换测试 ETH 与本项目部署的 OBWETH。
+                  {cfg?.chainId === 31337
+                    ? "OBT 由本地部署者分发给前五个测试账户。"
+                    : "OBT 由本项目测试代币部署者分发。"}
+                  请勿向合约地址直接转账。
+                </p>
+              </div>
+              <label className="field">
+                <span>数量</span>
                 <input
                   type="number"
                   min="0"
@@ -910,7 +1101,6 @@ function App() {
                   placeholder="0.0"
                 />
               </label>
-
               <div className="actions">
                 <button
                   className="primary"
@@ -920,37 +1110,35 @@ function App() {
                   包装 ETH
                 </button>
                 <button
+                  className="ghost"
                   disabled={busy || !account || !!wrong}
                   onClick={() => assetAction("withdraw")}
                 >
                   提取 ETH
                 </button>
               </div>
-
-              <p className="hint">
-                {cfg?.chainId === 31337
-                  ? "OBT 由本地部署者分发给前五个测试账户。"
-                  : "OBT 由本项目测试代币部署者分发。"}
-                请勿向合约地址直接转账。
-              </p>
             </div>
           </section>
         )}
 
         {view === "detail" && (
-          <section className="content">
+          <section className="page">
             <button className="back" onClick={() => setView("list")}>
               ← 返回悬赏广场
             </button>
 
             {!detail ? (
-              <div className="empty">正在读取链上数据…</div>
+              <div className="skeleton">
+                <div className="sk-line w40" />
+                <div className="sk-line w70" />
+                <div className="sk-block" />
+              </div>
             ) : (
               <>
                 <div className="detail-head">
                   <div>
-                    <p className="breadcrumb">
-                      悬赏 #{selected} /{" "}
+                    <p className="eyebrow">
+                      悬赏 #{selected} ·{" "}
                       {phase(
                         stateNames[detail.status],
                         detail.submitDeadline,
@@ -960,53 +1148,65 @@ function App() {
                     </p>
                     <h1>公开问题悬赏</h1>
                     <a
-                      href={
-                        validGithub(detail.issueUrl, "issues")
-                          ? detail.issueUrl
-                          : undefined
-                      }
+                      className="issue-link mono"
+                      href={validGithub(detail.issueUrl, "issues") ? detail.issueUrl : undefined}
                       target="_blank"
                       rel="noreferrer"
                     >
-                      {detail.issueUrl} ↗
+                      {repoOf(detail.issueUrl)} ↗
                     </a>
                   </div>
                   <div className="pool">
                     <small>累计奖池</small>
-                    <strong>{formatEther(detail.poolTotal)}</strong>
-                    <span>
-                      {same(detail.token, cfg?.token || "") ? "OBT" : "OBWETH"}
-                    </span>
+                    <b className="mono">{formatEther(detail.poolTotal)}</b>
+                    <span>{same(detail.token, cfg?.token || "") ? "OBT" : "OBWETH"}</span>
                   </div>
                 </div>
 
+                <div className="timeline">
+                  {[
+                    { label: "发起", at: 0, done: true },
+                    { label: "提交截止", at: detail.submitDeadline, done: clock >= detail.submitDeadline },
+                    { label: "审核截止", at: detail.reviewDeadline, done: clock >= detail.reviewDeadline },
+                    { label: "结算", at: 0, done: detail.status >= 2 },
+                  ].map((s, i) => (
+                    <div
+                      key={s.label}
+                      className={`step ${s.done ? "done" : ""} ${
+                        !s.done && (i === 0 || clock < (detail.submitDeadline || 0)) ? "" : ""
+                      }`}
+                    >
+                      <i />
+                      <span>{s.label}</span>
+                      {s.at > 0 && <em className="mono">{shortDate(s.at)}</em>}
+                    </div>
+                  ))}
+                </div>
+
                 <div className="detail-layout">
-                  <div>
-                    <section className="detail-section">
+                  <div className="detail-main">
+                    <section className="panel">
                       <h2>验收说明</h2>
-                      <p className="criteria">
-                        {detail.acceptanceCriteria || "发起人未填写验收说明。"}
-                      </p>
+                      <p className="criteria">{detail.acceptanceCriteria || "发起人未填写验收说明。"}</p>
                     </section>
 
-                    <section className="detail-section">
+                    <section className="panel">
                       <h2>
-                        方案提交 <span>{submissions.length}</span>
+                        方案提交 <span className="count">{submissions.length}</span>
                       </h2>
                       {submissions.length ? (
                         submissions.map((s) => (
                           <div className="data-row" key={s.developer}>
-                            <span>{short(s.developer)}</span>
+                            <button className="addr mono" onClick={() => copy(s.developer)}>
+                              {short(s.developer)}
+                            </button>
                             <a
-                              href={
-                                validGithub(s.prUrl, "pull")
-                                  ? s.prUrl
-                                  : undefined
-                              }
+                              className="mono"
+                              href={validGithub(s.prUrl, "pull") ? s.prUrl : undefined}
                               target="_blank"
                               rel="noreferrer"
                             >
-                              {s.prUrl}
+                              {s.prUrl.replace("https://github.com/", "")} ↗
                             </a>
                           </div>
                         ))
@@ -1015,26 +1215,20 @@ function App() {
                       )}
 
                       {shownHistory.length > 0 && (
-                        <details>
+                        <details className="history">
                           <summary>查看提交历史（{shownHistory.length}）</summary>
                           {shownHistory.map((h: any) => (
-                            <div
-                              className="data-row"
-                              key={`${h.transactionHash}:${h.logIndex}`}
-                            >
-                              <span>
+                            <div className="data-row" key={`${h.transactionHash}:${h.logIndex}`}>
+                              <span className="mono muted">
                                 {short(h.args.developer)} · 区块 {h.blockNumber}
                               </span>
                               <a
-                                href={
-                                  validGithub(h.args.prUrl, "pull")
-                                    ? h.args.prUrl
-                                    : undefined
-                                }
+                                className="mono"
+                                href={validGithub(h.args.prUrl, "pull") ? h.args.prUrl : undefined}
                                 target="_blank"
                                 rel="noreferrer"
                               >
-                                {h.args.prUrl}
+                                {h.args.prUrl.replace("https://github.com/", "")} ↗
                               </a>
                             </div>
                           ))}
@@ -1043,8 +1237,8 @@ function App() {
 
                       {open && (
                         <div className="inline-form">
-                          <label>
-                            你的 PR 链接
+                          <label className="field">
+                            <span>你的 PR 链接</span>
                             <input
                               value={pr}
                               onChange={(e) => setPr(e.target.value)}
@@ -1052,6 +1246,7 @@ function App() {
                             />
                           </label>
                           <button
+                            className="ghost"
                             disabled={busy || !account || !!wrong}
                             onClick={submitPr}
                           >
@@ -1061,21 +1256,21 @@ function App() {
                       )}
                     </section>
 
-                    <section className="detail-section">
+                    <section className="panel">
                       <h2>出资记录</h2>
                       {contributions.length ? (
                         contributions.map((c) => (
                           <div className="data-row" key={c.address}>
-                            <span>{short(c.address)}</span>
-                            <span>
+                            <button className="addr mono" onClick={() => copy(c.address)}>
+                              {short(c.address)}
+                            </button>
+                            <span className="mono">
                               {formatEther(c.amount)}{" "}
-                              {same(detail.token, cfg?.token || "")
-                                ? "OBT"
-                                : "OBWETH"}
+                              {same(detail.token, cfg?.token || "") ? "OBT" : "OBWETH"}
                               {c.refunded && c.refunded !== "0" ? (
-                                <small> 已退 {formatEther(c.refunded)}</small>
+                                <small className="muted"> 已退 {formatEther(c.refunded)}</small>
                               ) : Number(detail.status) >= 4 ? (
-                                <small> 未退</small>
+                                <small className="muted"> 未退</small>
                               ) : null}
                             </span>
                           </div>
@@ -1083,81 +1278,74 @@ function App() {
                       ) : (
                         <p className="muted">暂无索引数据。</p>
                       )}
-                      <p className="hint">
-                        记录显示累计出资，退款情况以链上数据为准。
-                      </p>
+                      <p className="hint">记录显示累计出资，退款情况以链上数据为准。</p>
                     </section>
                   </div>
 
-                  <aside className="sidebar">
-                    <div className="facts">
-                      <div>
+                  <aside className="detail-side">
+                    <div className="panel facts">
+                      <div className="fact">
                         <small>发起人</small>
-                        <span title={detail.creator}>
+                        <button className="addr mono" onClick={() => copy(detail.creator)}>
                           {short(detail.creator)}
-                        </span>
+                        </button>
                       </div>
-                      <div>
+                      <div className="fact">
                         <small>审核人</small>
-                        <span title={detail.reviewer}>
+                        <button className="addr mono" onClick={() => copy(detail.reviewer)}>
                           {short(detail.reviewer)}
-                        </span>
+                        </button>
                       </div>
-                      <div>
+                      <div className="fact">
                         <small>提交截止</small>
-                        <span>{date(detail.submitDeadline)}</span>
+                        <span className="mono">{shortDate(detail.submitDeadline)}</span>
                       </div>
-                      <div>
+                      <div className="fact">
                         <small>审核截止</small>
-                        <span>{date(detail.reviewDeadline)}</span>
+                        <span className="mono">{shortDate(detail.reviewDeadline)}</span>
                       </div>
-                      <div>
+                      <div className="fact">
                         <small>当前链上时间</small>
-                        <span>{clock ? date(clock) : "读取中"}</span>
+                        <span className="mono">{clock ? date(clock) : "读取中"}</span>
                       </div>
-                      <div>
+                      <div className="fact">
                         <small>
                           {detail.status === 2 || detail.status === 3
                             ? "你的累计出资（不可退款）"
                             : "你的账面出资"}
                         </small>
-                        <span>{formatEther(detail.own)}</span>
+                        <span className="mono">{formatEther(detail.own)}</span>
                       </div>
+                      <button className="ghost block" onClick={() => void refresh(selected)}>
+                        从链上刷新
+                      </button>
                     </div>
 
-                    <button onClick={() => void refresh(selected)}>
-                      从链上刷新
-                    </button>
+                    <div className="panel actions-panel">
+                      {detail.status === 0 && isReviewer && clock < detail.submitDeadline && (
+                        <button
+                          className="primary block"
+                          disabled={busy}
+                          onClick={() => call("acceptReview", [], "接受审核")}
+                        >
+                          接受审核
+                        </button>
+                      )}
 
-                    <div className="actions vertical">
-                      {detail.status === 0 &&
-                        isReviewer &&
-                        clock < detail.submitDeadline && (
-                          <button
-                            className="primary"
-                            disabled={busy}
-                            onClick={() => call("acceptReview", [], "接受审核")}
-                          >
-                            接受审核
-                          </button>
-                        )}
-
-                      {detail.status === 0 &&
-                        (isCreator || clock >= detail.submitDeadline) && (
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              call("cancelPending", [], "取消悬赏")
-                            }
-                          >
-                            取消悬赏
-                          </button>
-                        )}
+                      {detail.status === 0 && (isCreator || clock >= detail.submitDeadline) && (
+                        <button
+                          className="ghost block"
+                          disabled={busy}
+                          onClick={() => call("cancelPending", [], "取消悬赏")}
+                        >
+                          取消悬赏
+                        </button>
+                      )}
 
                       {open && (
                         <>
-                          <label>
-                            追加金额
+                          <label className="field">
+                            <span>追加金额</span>
                             <input
                               type="number"
                               min="0"
@@ -1167,7 +1355,7 @@ function App() {
                             />
                           </label>
                           <button
-                            className="primary"
+                            className="primary block"
                             disabled={busy || !account}
                             onClick={fund}
                           >
@@ -1178,16 +1366,16 @@ function App() {
 
                       {reviewing && isReviewer && (
                         <>
-                          <label>
-                            获奖钱包地址（PR 作者）
+                          <label className="field">
+                            <span>获奖钱包地址（PR 作者）</span>
                             <input
                               value={winner}
                               onChange={(e) => setWinner(e.target.value)}
                               placeholder="须有有效提交"
                             />
                           </label>
-                          <label>
-                            合并证据哈希（merge commit 哈希）
+                          <label className="field">
+                            <span>合并证据哈希（merge commit）</span>
                             <input
                               value={proof}
                               onChange={(e) => setProof(e.target.value)}
@@ -1195,24 +1383,23 @@ function App() {
                             />
                           </label>
                           <button
-                            className="primary"
+                            className="primary block"
                             disabled={busy}
                             onClick={() => {
-                              if (!isAddress(winner)) {
-                                setError("获奖钱包地址无效。");
+                              const winnerAddress = normalizeAddress(winner);
+                              if (!winnerAddress) {
+                                setError("获奖钱包地址无效，请填写 0x 开头的 40 位十六进制地址。");
                                 return;
                               }
-                              if (same(winner, account)) {
+                              if (same(winnerAddress, account)) {
                                 setError("审核人不能选择自己。");
                                 return;
                               }
                               if (!/^0x[0-9a-fA-F]{64}$/.test(proof)) {
-                                setError(
-                                  "请填写 32 字节的合并证据哈希（0x 加 64 位十六进制）。",
-                                );
+                                setError("请填写 32 字节的合并证据哈希（0x 加 64 位十六进制）。");
                                 return;
                               }
-                              call("selectWinner", [winner, proof], "确认合并事实");
+                              call("selectWinner", [winnerAddress, proof], "确认合并事实");
                             }}
                           >
                             确认 PR 已合并
@@ -1220,43 +1407,33 @@ function App() {
                         </>
                       )}
 
-                      {detail.status === 2 &&
-                        same(account, detail.winner) && (
-                          <>
-                            {detail.released < detail.firstTranche ? (
-                              <button
-                                className="primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  call("claimReward", [], "领取首笔奖励")
-                                }
-                              >
-                                领取首笔奖励（
-                                {formatEther(detail.firstTranche)}）
-                              </button>
-                            ) : clock >=
-                              detail.confirmedAt + detail.observationPeriod ? (
-                              <button
-                                className="primary"
-                                disabled={busy}
-                                onClick={() =>
-                                  call("claimReward", [], "领取尾款奖励")
-                                }
-                              >
-                                领取尾款奖励
-                              </button>
-                            ) : (
-                              <p className="hint">
-                                尾款将于{" "}
-                                {date(
-                                  detail.confirmedAt +
-                                    detail.observationPeriod,
-                                )}{" "}
-                                解锁；观察期内出资人可提出异议。
-                              </p>
-                            )}
-                          </>
-                        )}
+                      {detail.status === 2 && same(account, detail.winner) && (
+                        <>
+                          {(detail.released ?? 0n) < (detail.firstTranche ?? 0n) ? (
+                            <button
+                              className="primary block"
+                              disabled={busy}
+                              onClick={() => call("claimReward", [], "领取首笔奖励")}
+                            >
+                              领取首笔奖励（{formatEther(detail.firstTranche ?? 0n)}）
+                            </button>
+                          ) : clock >= detail.confirmedAt + detail.observationPeriod ? (
+                            <button
+                              className="primary block"
+                              disabled={busy}
+                              onClick={() => call("claimReward", [], "领取尾款奖励")}
+                            >
+                              领取尾款奖励
+                            </button>
+                          ) : (
+                            <p className="hint">
+                              尾款将于{" "}
+                              {date(detail.confirmedAt + detail.observationPeriod)} 解锁；
+                              观察期内出资人可提出异议。
+                            </p>
+                          )}
+                        </>
+                      )}
 
                       {detail.status === 2 &&
                         !same(account, detail.winner) &&
@@ -1265,22 +1442,17 @@ function App() {
                             {clock <
                             detail.confirmedAt + detail.observationPeriod ? (
                               <button
+                                className="ghost block"
                                 disabled={busy}
-                                onClick={() =>
-                                  call("challenge", [], "提出异议")
-                                }
+                                onClick={() => call("challenge", [], "提出异议")}
                               >
-                                对结果提出异议（票权{" "}
-                                {formatEther(detail.own)}）
+                                对结果提出异议（票权 {formatEther(detail.own)}）
                               </button>
                             ) : (
-                              <p className="hint">
-                                观察期已结束，异议窗口关闭。
-                              </p>
+                              <p className="hint">观察期已结束，异议窗口关闭。</p>
                             )}
                             <p className="hint">
-                              已投异议票{" "}
-                              {formatEther(detail.challengeVotes)} / 阈值{" "}
+                              已投异议票 {formatEther(detail.challengeVotes ?? 0n)} / 阈值{" "}
                               {formatEther(detail.poolTotal / 2n)}
                             </p>
                           </>
@@ -1289,26 +1461,21 @@ function App() {
                       {detail.status === 6 && (
                         <>
                           {same(account, detail.winner) &&
-                            detail.released < detail.firstTranche && (
+                            (detail.released ?? 0n) < (detail.firstTranche ?? 0n) && (
                               <button
-                                className="primary"
+                                className="primary block"
                                 disabled={busy}
-                                onClick={() =>
-                                  call("claimReward", [], "领取首笔奖励")
-                                }
+                                onClick={() => call("claimReward", [], "领取首笔奖励")}
                               >
                                 领取首笔奖励
                               </button>
                             )}
                           {detail.own > 0n && (
                             <button
+                              className="ghost block"
                               disabled={busy}
                               onClick={() =>
-                                call(
-                                  "claimChallengeRefund",
-                                  [],
-                                  "领取争议退款",
-                                )
+                                call("claimChallengeRefund", [], "领取争议退款")
                               }
                             >
                               领取争议退款
@@ -1317,33 +1484,42 @@ function App() {
                         </>
                       )}
 
-                      {detail.status === 1 &&
-                        clock >= detail.reviewDeadline && (
-                          <button
-                            disabled={busy || !account}
-                            onClick={() => call("startRefund", [], "开启退款")}
-                          >
-                            开启退款
-                          </button>
-                        )}
+                      {detail.status === 1 && clock >= detail.reviewDeadline && (
+                        <button
+                          className="ghost block"
+                          disabled={busy || !account}
+                          onClick={() => call("startRefund", [], "开启退款")}
+                        >
+                          开启退款
+                        </button>
+                      )}
 
                       {detail.status === 4 && detail.own > 0n && (
                         <button
-                          className="primary"
+                          className="primary block"
                           disabled={busy}
                           onClick={() => call("claimRefund", [], "领取退款")}
                         >
                           领取退款
                         </button>
                       )}
-                    </div>
 
-                    <p className="hint">
-                      审核人应核对 PR
-                      已合并并记录合并哈希，而非评价方案优劣；审核人可能偏袒或拖延，平台不验证
-                      GitHub
-                      身份，成果归属和退款后的使用需自行判断。密钥丢失可能导致无法领取。
-                    </p>
+                      {!(
+                        (detail.status === 0 && (isReviewer || isCreator || clock >= detail.submitDeadline)) ||
+                        open ||
+                        (reviewing && isReviewer) ||
+                        (detail.status === 2 && same(account, detail.winner)) ||
+                        (detail.status === 2 && !same(account, detail.winner) && detail.own > 0n) ||
+                        detail.status === 6 ||
+                        (detail.status === 1 && clock >= detail.reviewDeadline) ||
+                        (detail.status === 4 && detail.own > 0n)
+                      ) && <p className="muted">当前状态下没有可执行的操作。</p>}
+
+                      <p className="hint">
+                        审核人应核对 PR 已合并并记录合并哈希，而非评价方案优劣；审核人可能偏袒或拖延，
+                        平台不验证 GitHub 身份，成果归属和退款后的使用需自行判断。
+                      </p>
+                    </div>
                   </aside>
                 </div>
               </>
@@ -1351,12 +1527,22 @@ function App() {
           </section>
         )}
 
-        <footer>
+        <footer className="footer">
           <span>联合悬赏 · 原型</span>
           <span>仅供本地链与测试网使用</span>
         </footer>
       </main>
-    </>
+
+      {notice && (
+        <div className="toast" role="status">
+          <i className="dot live" />
+          <span className="mono">{notice}</span>
+          <button onClick={() => setNotice("")} aria-label="关闭提示">
+            ×
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 

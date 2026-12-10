@@ -9,6 +9,22 @@ const indexer = new Indexer(
 );
 const allowedOrigin = process.env.FRONTEND_ORIGIN || "http://127.0.0.1:5173";
 
+// 简单令牌桶：单 IP 10 秒内最多 300 次，避免只读代理被当作免费 RPC 中转刷额度。
+const rpcHits = new Map<string, { count: number; resetAt: number }>();
+function rpcLimited(ip: string) {
+  const now = Date.now();
+  if (rpcHits.size > 1000) {
+    for (const [key, entry] of rpcHits) if (entry.resetAt <= now) rpcHits.delete(key);
+  }
+  const entry = rpcHits.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    rpcHits.set(ip, { count: 1, resetAt: now + 10_000 });
+    return false;
+  }
+  entry.count++;
+  return entry.count > 300;
+}
+
 app.use((req, res, next) => {
   if (req.headers.origin === allowedOrigin) {
     res.header("Access-Control-Allow-Origin", allowedOrigin);
@@ -25,6 +41,10 @@ app.use((req, res, next) => {
 
 // 浏览器只读 RPC 代理：交易仍仅由钱包签名和发送。
 app.post("/api/rpc", express.json({ limit: "64kb" }), async (req, res) => {
+  if (rpcLimited(req.ip || "unknown")) {
+    res.status(429).json({ error: "请求过于频繁" });
+    return;
+  }
   const allowed = new Set([
     "eth_chainId",
     "eth_blockNumber",
